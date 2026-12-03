@@ -13,7 +13,6 @@ class RecipeMatcherCard extends StatefulWidget {
   final bool isBookmarked;
   final VoidCallback onBookmarkToggle;
   final VoidCallback onTap;
-  final ValueChanged<String>? onQuickAddMissingIngredient;
   final int animationIndex;
 
   const RecipeMatcherCard({
@@ -22,7 +21,6 @@ class RecipeMatcherCard extends StatefulWidget {
     required this.isBookmarked,
     required this.onBookmarkToggle,
     required this.onTap,
-    this.onQuickAddMissingIngredient,
     this.animationIndex = 0,
   });
 
@@ -428,60 +426,6 @@ class _RecipeMatcherCardState extends State<RecipeMatcherCard>
                               ],
                             ),
                           ),
-                          if (widget.matchResult.missingIngredients.isNotEmpty &&
-                              widget.onQuickAddMissingIngredient != null) ...[
-                            const SizedBox(width: 10),
-                            Tooltip(
-                              message:
-                                  'Tambahkan ${widget.matchResult.missingIngredients.first.displayName} ke Kulkas',
-                              child: InkWell(
-                                onTap: () {
-                                  HapticFeedback.lightImpact();
-                                  widget.onQuickAddMissingIngredient!(
-                                    widget
-                                        .matchResult
-                                        .missingIngredients
-                                        .first
-                                        .ingredientId,
-                                  );
-                                },
-                                borderRadius: BorderRadius.circular(10),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.sageMint,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: AppTheme.mintLeaf,
-                                      width: 1.0,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.add_task_rounded,
-                                        size: 13,
-                                        color: AppTheme.forestEmerald,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        '+${widget.matchResult.missingIngredients.first.displayName.split(' ').first}',
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w700,
-                                          color: AppTheme.forestEmerald,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                     ],

@@ -1,0 +1,116 @@
+# Konfigurasi terpusat sumber dataset (Kaggle + Lokal) untuk pipeline deteksi bahan makanan
+output_dir: datasets/merged
+seed: 42
+split_ratio:
+  train: 0.70
+  val: 0.20
+  test: 0.10
+default_max_images_per_class: 150
+global_max_images_per_class: 150
+
+datasets:
+  # 1. Kategori Sayuran (Kaggle: format segmentasi poligon YOLO -> auto-konversi ke BBox)
+  - name: sayuran_yolo
+    category: sayuran
+    enabled: true
+    slug: rezeliet/yolo-vegetable-dataset
+    format: yolo
+    filter_by_filename_class: true
+    max_images_per_class: 150
+    class_mapping:
+      Bitter Gourd: pare
+      Bottle Gourd: labu_air
+      Brinjal: terong
+      Cabbage: kubis
+      Capsicum: paprika
+      Carrot: wortel
+      Cauliflower: kembang_kol
+      Cucumber: timun
+      Potato: kentang
+      Pumpkin: labu
+      Raddish: lobak
+      Toomato: tomat
+      Tomato: tomat
+
+  # 2. Kategori Sayuran & Bumbu Tambahan (Kaggle: folder klasifikasi -> Auto-BBox OpenCV)
+  - name: sayuran_tambahan_kaggle
+    category: sayuran
+    enabled: true
+    slug: kritikseth/fruit-and-vegetable-image-recognition
+    format: classification_folder
+    max_images_per_class: 120
+    class_mapping:
+      chilli pepper: cabai
+      jalepeno: cabai
+      corn: jagung
+      sweetcorn: jagung
+      spinach: bayam
+      peas: kacang_polong
+
+  # 3. Kategori Bumbu Dapur Indonesia (Kaggle: folder klasifikasi -> Auto-BBox OpenCV)
+  - name: bumbu_spices
+    category: bumbu
+    enabled: true
+    slug: albertnathaniel12/indonesian-spices-dataset
+    format: classification_folder
+    max_images_per_class: 150
+    class_mapping:
+      bawang merah: bawang_merah
+      bawang putih: bawang_putih
+      bawang bombai: bawang_bombai
+      biji ketumbar: ketumbar
+      jahe: jahe
+      kunyit: kunyit
+      lengkuas: lengkuas
+      kemiri: kemiri
+      serai: serai
+      kencur: kencur
+      daun salam: daun_salam
+      daun jeruk: daun_jeruk
+      kapulaga: kapulaga
+      kayu manis: kayu_manis
+      cengkeh: cengkeh
+      lada: lada
+
+  # 4. Dataset Foto Lokal (taruh foto bahan kos di datasets/custom_local/<nama_kelas>/ -> Auto-BBox OpenCV)
+  - name: custom_local_photos
+    category: bahan_kos
+    enabled: true
+    format: local_classification_folder
+    local_dir: datasets/custom_local
+    max_images_per_class: 150
+    class_mapping:
+      telur: telur
+      mie_instan: mie_instan
+      sarden_kaleng: sarden_kaleng
+      kornet_kaleng: kornet_kaleng
+      tuna_kaleng: tuna_kaleng
+      tempe: tempe
+      tahu: tahu
+      sosis: sosis
+      kangkung: kangkung
+      sawi: sawi
+      kecap_manis: kecap_manis
+      saus_tiram: saus_tiram
+      saus_sambal: saus_sambal
+
+  # 5. Opsional: Export YOLO dari Roboflow Universe (taruh di datasets/roboflow_local/ & ubah enabled: true)
+  - name: roboflow_local_yolo
+    category: bahan_tambahan
+    enabled: false
+    format: local_yolo
+    local_dir: datasets/roboflow_local
+    max_images_per_class: 150
+    class_mapping:
+      egg: telur
+      telur: telur
+      instant_noodle: mie_instan
+      indomie: mie_instan
+      mie_instan: mie_instan
+      sardines: sarden_kaleng
+      sarden_kaleng: sarden_kaleng
+      tempe: tempe
+      tofu: tahu
+      tahu: tahu
+      sausage: sosis
+      sosis: sosis

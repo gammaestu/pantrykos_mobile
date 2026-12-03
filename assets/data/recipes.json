@@ -1,0 +1,288 @@
+[
+  {
+    "id": "balado_terong_pedas",
+    "name": "Balado Terong Pedas",
+    "ingredients": [
+      "terong",
+      "bawang_merah",
+      "bawang_putih",
+      "cabai",
+      "tomat"
+    ],
+    "steps": [
+      "Potong terong memanjang lalu goreng atau panggang hingga layu kecokelatan.",
+      "Haluskan bawang merah, bawang putih, cabai, dan tomat.",
+      "Tumis bumbu halus hingga harum dan matang berminyak.",
+      "Masukkan terong, aduk rata sebentar lalu sajikan hangat."
+    ]
+  },
+  {
+    "id": "sayur_sop_kentang_wortel",
+    "name": "Sayur Sop Kentang Wortel",
+    "ingredients": [
+      "kentang",
+      "wortel",
+      "kubis",
+      "tomat",
+      "bawang_putih",
+      "bawang_merah"
+    ],
+    "steps": [
+      "Potong dadu kentang dan wortel, lalu iris kasar kubis dan tomat.",
+      "Tumis bawang putih dan bawang merah geprek hingga harum.",
+      "Rebus 500 ml air bersama tumisan bawang, wortel, dan kentang hingga empuk.",
+      "Masukkan kubis dan tomat, masak 2 menit lalu sajikan."
+    ]
+  },
+  {
+    "id": "tumis_kembang_kol_paprika",
+    "name": "Tumis Kembang Kol Paprika",
+    "ingredients": [
+      "kembang_kol",
+      "paprika",
+      "wortel",
+      "bawang_bombai",
+      "bawang_putih"
+    ],
+    "steps": [
+      "Potong kembang kol per kuntum, iris paprika, wortel, dan bawang bombai.",
+      "Tumis bawang putih cincang dan bawang bombai hingga harum.",
+      "Masukkan wortel dan kembang kol dengan sedikit air hingga setengah empuk.",
+      "Tambahkan paprika, aduk cepat 2 menit agar tetap renyah lalu angkat."
+    ]
+  },
+  {
+    "id": "oseng_pare_pedas",
+    "name": "Oseng Pare Pedas Anti Pahit",
+    "ingredients": [
+      "pare",
+      "bawang_merah",
+      "bawang_putih",
+      "cabai",
+      "tomat"
+    ],
+    "steps": [
+      "Iris tipis pare, remas dengan sedikit garam lalu bilas bersih.",
+      "Tumis irisan bawang merah, bawang putih, cabai, dan tomat hingga harum.",
+      "Masukkan pare, aduk cepat di atas api besar.",
+      "Masak 3-4 menit hingga pare matang dan bumbu meresap."
+    ]
+  },
+  {
+    "id": "acar_timun_wortel_kuning",
+    "name": "Acar Kuning Timun Wortel",
+    "ingredients": [
+      "timun",
+      "wortel",
+      "bawang_merah",
+      "kunyit",
+      "cabai"
+    ],
+    "steps": [
+      "Potong timun dan wortel memanjang seperti korek api.",
+      "Tumis bawang merah dan kunyit halus hingga wangi.",
+      "Masukkan wortel, timun, dan cabai utuh dengan sedikit air.",
+      "Masak sebentar hingga layu renyah lalu angkat."
+    ]
+  },
+  {
+    "id": "sayur_bening_bayam_jagung",
+    "name": "Sayur Bening Bayam Jagung",
+    "ingredients": [
+      "bayam",
+      "jagung",
+      "wortel",
+      "bawang_merah",
+      "kencur"
+    ],
+    "steps": [
+      "Didihkan 500 ml air bersama irisan bawang merah, kencur geprek, dan jagung.",
+      "Masukkan potongan wortel hingga setengah empuk.",
+      "Tambahkan daun bayam yang sudah dicuci bersih.",
+      "Masak 2 menit hingga bayam layu segar lalu matikan api."
+    ]
+  },
+  {
+    "id": "soto_kuah_kuning_rempah",
+    "name": "Soto Kuah Kuning Rempah",
+    "ingredients": [
+      "kentang",
+      "kubis",
+      "tomat",
+      "kunyit",
+      "jahe",
+      "serai",
+      "daun_salam",
+      "daun_jeruk",
+      "bawang_putih",
+      "bawang_merah"
+    ],
+    "steps": [
+      "Haluskan kunyit, jahe, bawang putih, dan bawang merah.",
+      "Tumis bumbu halus bersama serai geprek, daun salam, dan daun jeruk hingga harum.",
+      "Tuang 600 ml air dan didihkan selama 10 menit hingga kuah aromatik.",
+      "Sajikan kuah panas bersama irisan kubis, tomat, dan kentang goreng."
+    ]
+  },
+  {
+    "id": "tumis_labu_air_bumbu_dasar",
+    "name": "Tumis Labu Air Bumbu Dasar",
+    "ingredients": [
+      "labu_air",
+      "bawang_merah",
+      "bawang_putih",
+      "tomat",
+      "daun_salam"
+    ],
+    "steps": [
+      "Kupas labu air dan potong kotak kecil.",
+      "Tumis bawang merah, bawang putih, tomat, dan daun salam hingga harum.",
+      "Masukkan labu air dan sedikit air, aduk rata.",
+      "Tutup wajan 4 menit hingga labu empuk lalu sajikan."
+    ]
+  },
+  {
+    "id": "mie_instan_nyemek_telur",
+    "name": "Mie Instan Nyemek Sawi Telur",
+    "ingredients": [
+      "mie_instan",
+      "telur",
+      "sawi",
+      "kubis",
+      "bawang_putih",
+      "cabai",
+      "kecap_manis"
+    ],
+    "steps": [
+      "Iris bawang putih, cabai, sawi, dan kubis secukupnya.",
+      "Tumis bawang putih dan cabai hingga harum lalu tuang 250 ml air.",
+      "Masukkan mie instan, sawi, kubis, dan bumbu mie saat air mendidih.",
+      "Pecahkan telur, tambahkan kecap manis, masak hingga kuah menyusut."
+    ]
+  },
+  {
+    "id": "telur_dadar_bawang_tomat",
+    "name": "Telur Dadar Bawang Tomat",
+    "ingredients": [
+      "telur",
+      "bawang_merah",
+      "bawang_putih",
+      "tomat",
+      "cabai"
+    ],
+    "steps": [
+      "Iris tipis bawang merah, bawang putih, cabai, dan potong dadu kecil tomat.",
+      "Kocok lepas telur bersama seluruh irisan bumbu.",
+      "Tuang ke teflon panas dengan sedikit minyak, masak hingga sisi bawah kecokelatan.",
+      "Balik perlahan dan masak hingga matang merata."
+    ]
+  },
+  {
+    "id": "sarden_kaleng_tumis_pedas",
+    "name": "Sarden Kaleng Tumis Pedas",
+    "ingredients": [
+      "sarden_kaleng",
+      "bawang_merah",
+      "bawang_putih",
+      "cabai",
+      "tomat"
+    ],
+    "steps": [
+      "Iris tipis bawang merah, bawang putih, cabai, dan potong tomat.",
+      "Tumis bawang dan cabai hingga harum dan layu.",
+      "Masukkan sarden kaleng beserta sausnya dan potongan tomat.",
+      "Masak perlahan 4-5 menit hingga bumbu meresap dan saus mengental."
+    ]
+  },
+  {
+    "id": "nasi_goreng_kornet_telur",
+    "name": "Nasi Goreng Kornet Telur",
+    "ingredients": [
+      "kornet_kaleng",
+      "telur",
+      "bawang_merah",
+      "bawang_putih",
+      "kubis",
+      "kecap_manis"
+    ],
+    "steps": [
+      "Cincang bawang merah dan bawang putih, serta iris tipis kubis.",
+      "Tumis bawang hingga harum, masukkan kornet kaleng dan orak-arik telur.",
+      "Masukkan nasi putih dan kubis, aduk rata di atas api sedang.",
+      "Tuang kecap manis, aduk hingga rata dan berasap lalu sajikan."
+    ]
+  },
+  {
+    "id": "capcay_sayur_sosis",
+    "name": "Capcay Sayur Sosis Praktis",
+    "ingredients": [
+      "wortel",
+      "sawi",
+      "kubis",
+      "kembang_kol",
+      "sosis",
+      "bawang_putih",
+      "saus_tiram"
+    ],
+    "steps": [
+      "Iris tipis wortel dan sosis, lalu potong kembang kol, sawi, dan kubis.",
+      "Tumis bawang putih geprek hingga harum, masukkan sosis, wortel, dan kembang kol.",
+      "Tambahkan sedikit air, lalu masukkan sawi, kubis, dan saus tiram.",
+      "Aduk rata 2 menit hingga sayuran matang renyah lalu angkat."
+    ]
+  },
+  {
+    "id": "orek_tempe_kecap_pedas",
+    "name": "Orek Tempe Kecap Pedas",
+    "ingredients": [
+      "tempe",
+      "bawang_merah",
+      "bawang_putih",
+      "cabai",
+      "kecap_manis",
+      "lengkuas",
+      "daun_salam"
+    ],
+    "steps": [
+      "Potong dadu tempe lalu goreng setengah kering dan tiriskan.",
+      "Tumis bawang merah, bawang putih, cabai, lengkuas geprek, dan daun salam.",
+      "Masukkan tempe goreng bersama kecap manis dan sedikit air.",
+      "Aduk hingga bumbu meresap dan kecap mengaramel."
+    ]
+  },
+  {
+    "id": "tumis_kangkung_saus_tiram",
+    "name": "Tumis Kangkung Saus Tiram",
+    "ingredients": [
+      "kangkung",
+      "bawang_putih",
+      "bawang_merah",
+      "cabai",
+      "saus_tiram"
+    ],
+    "steps": [
+      "Cuci bersih kangkung dan iris bawang putih, bawang merah, serta cabai.",
+      "Tumis bawang dan cabai dengan sedikit minyak hingga harum.",
+      "Masukkan kangkung, aduk cepat di atas api besar hingga sedikit layu.",
+      "Tambahkan saus tiram dan sedikit air, aduk rata lalu sajikan."
+    ]
+  },
+  {
+    "id": "tumis_tahu_wortel_kecap",
+    "name": "Tumis Tahu Wortel Kecap",
+    "ingredients": [
+      "tahu",
+      "wortel",
+      "bawang_bombai",
+      "bawang_putih",
+      "kecap_manis",
+      "cabai"
+    ],
+    "steps": [
+      "Potong dadu tahu lalu goreng hingga berkulit keemasan.",
+      "Tumis irisan bawang bombai, bawang putih, dan cabai hingga wangi.",
+      "Masukkan irisan wortel dengan sedikit air hingga setengah empuk.",
+      "Tambahkan tahu goreng dan kecap manis, aduk rata lalu angkat."
+    ]
+  }
+]

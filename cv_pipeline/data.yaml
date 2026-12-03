@@ -1,0 +1,43 @@
+path: D:/smester 7/pemrograman mobile 2/tubes/pantrykos_mobile/cv_pipeline/datasets/merged
+train: images/train
+val: images/val
+test: images/test
+nc: 37
+names:
+  0: bawang_bombai
+  1: bawang_merah
+  2: bawang_putih
+  3: bayam
+  4: cabai
+  5: cengkeh
+  6: daun_jeruk
+  7: daun_salam
+  8: jagung
+  9: jahe
+  10: kacang_polong
+  11: kapulaga
+  12: kayu_manis
+  13: kembang_kol
+  14: kemiri
+  15: kencur
+  16: kentang
+  17: ketumbar
+  18: kornet_kaleng
+  19: kubis
+  20: kunyit
+  21: labu
+  22: labu_air
+  23: lada
+  24: lengkuas
+  25: mie_instan
+  26: paprika
+  27: pare
+  28: saus_sambal
+  29: serai
+  30: sosis
+  31: telur
+  32: tempe
+  33: terong
+  34: timun
+  35: tomat
+  36: wortel

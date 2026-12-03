@@ -342,7 +342,7 @@ class _SplashScreenState extends State<SplashScreen>
                       },
                       child: Text(
                         _showSecondMicroCopy
-                            ? 'Menyiapkan Kulkas Virtual...'
+                            ? 'Menyiapkan Deteksi Bahan...'
                             : 'Memindai bahan anak kos...',
                         key: ValueKey<bool>(_showSecondMicroCopy),
                         style: const TextStyle(

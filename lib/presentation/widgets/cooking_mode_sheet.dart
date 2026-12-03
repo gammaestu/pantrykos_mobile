@@ -3,10 +3,9 @@ import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
+import '../../services/recipe_matcher.dart';
 import '../models/ui_recipe_model.dart';
-import '../providers/pantry_provider.dart';
 
 /// Full-screen Pure White (#FFFFFF) Step-by-Step Cooking Mode Sheet.
 /// Features a PageView, a #22C55E animated progress indicator bar,
@@ -14,13 +13,56 @@ import '../providers/pantry_provider.dart';
 /// with Dark Green (#14532D) controls (Start / Pause / Reset / +30s).
 class CookingModeSheet extends StatefulWidget {
   final RecipeModel recipe;
-  final VoidCallback? onRemoveUsedIngredients;
 
   const CookingModeSheet({
     super.key,
     required this.recipe,
-    this.onRemoveUsedIngredients,
   });
+
+  factory CookingModeSheet.fromTemplate(
+    RecipeTemplate template, {
+    Key? key,
+  }) {
+    final uiSteps = List<CookingStep>.generate(
+      template.steps.length,
+      (index) => CookingStep(
+        stepNumber: index + 1,
+        title: 'Langkah ${index + 1}',
+        instruction: template.steps[index],
+        kosTip: 'Siapkan bahan dan atur api sedang agar matang merata.',
+      ),
+      growable: false,
+    );
+
+    final model = RecipeModel(
+      id: template.id,
+      title: template.name,
+      subtitle: '${template.ingredients.length} Bahan • ${template.steps.length} Langkah',
+      description: 'Panduan memasak ${template.name}.',
+      imageUrl: '',
+      primaryAccent: AppTheme.forestEmerald,
+      secondaryAccent: AppTheme.mintLeaf,
+      cookingTimeMinutes: (template.steps.length * 4).clamp(5, 30),
+      cookingTool: CookingTool.semuaAlat,
+      estimatedCostRupiah: 15000,
+      calories: 350,
+      difficulty: 'Mudah',
+      servings: '1-2 Porsi',
+      kosHackTip: 'Ikuti urutan langkah agar rasa masakan lebih maksimal.',
+      ingredients: template.ingredients
+          .map(
+            (id) => RecipeIngredientItem(
+              ingredientId: id,
+              displayName: RecipeMatcher.formatDisplayName(id),
+              measure: 'Secukupnya',
+            ),
+          )
+          .toList(growable: false),
+      steps: uiSteps,
+    );
+
+    return CookingModeSheet(key: key, recipe: model);
+  }
 
   @override
   State<CookingModeSheet> createState() => _CookingModeSheetState();
@@ -120,7 +162,7 @@ class _CookingModeSheetState extends State<CookingModeSheet> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Selamat menikmati ${widget.recipe.title} hangat buatan sendiri. Hapus bahan yang habis dipakai dari kulkas virtualmu?',
+                  'Selamat menikmati ${widget.recipe.title} hangat buatan sendiri!',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 13.5,
@@ -138,24 +180,6 @@ class _CookingModeSheetState extends State<CookingModeSheet> {
                     ),
                     child: ElevatedButton.icon(
                       onPressed: () {
-                        final usedIds = widget.recipe.ingredients
-                            .where((item) => !item.isOptional)
-                            .map((item) => item.ingredientId)
-                            .toList(growable: false);
-                        if (widget.onRemoveUsedIngredients != null) {
-                          widget.onRemoveUsedIngredients!.call();
-                        } else {
-                          try {
-                            ProviderScope.containerOf(
-                              context,
-                              listen: false,
-                            ).read(pantryProvider.notifier).removeUsedIngredients(
-                                  usedIds,
-                                );
-                          } catch (_) {
-                            // Allows standalone widget tests without ProviderScope.
-                          }
-                        }
                         Navigator.of(ctx).pop();
                         Navigator.of(context).pop();
                       },
@@ -165,40 +189,17 @@ class _CookingModeSheetState extends State<CookingModeSheet> {
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
                       icon: const Icon(
-                        Icons.kitchen_rounded,
+                        Icons.check_circle_rounded,
                         size: 18,
                         color: Colors.white,
                       ),
                       label: const Text(
-                        'Ya, Perbarui Kulkas',
+                        'Selesai',
                         style: TextStyle(
                           fontWeight: FontWeight.w800,
                           color: Colors.white,
                         ),
                       ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      Navigator.of(context).pop();
-                    },
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: _sageMint.withValues(alpha: 0.5),
-                      foregroundColor: _forestPrimary,
-                      side: const BorderSide(color: AppTheme.borderMint),
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    child: const Text(
-                      'Tetap Simpan Stok',
-                      style: TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ),
                 ),
