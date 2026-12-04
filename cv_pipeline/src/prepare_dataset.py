@@ -1,10 +1,13 @@
-"""Modul persiapan multi-dataset (Kaggle + lokal): unduh, konversi (YOLO/Polygon/VOC/Auto-BBox OpenCV), merge, split 70/20/10, dan visualisasi Bab 2."""
+"""Modul persiapan multi-dataset (Kaggle + lokal): Auto-BBox presisi, audit anti-false positive, hard negative, low-light augmentation, dan balancing ketat."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import hashlib
+import json
+import math
 import os
 from pathlib import Path
 import random
@@ -32,7 +35,7 @@ BASE_DIR = SRC_DIR.parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from preprocessing import adjust_yolo_bboxes, preprocess_image
+from preprocessing import adjust_yolo_bboxes, apply_gamma, preprocess_image
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 WRAPPER_FOLDER_NAMES = {
@@ -51,11 +54,16 @@ WRAPPER_FOLDER_NAMES = {
 
 @dataclass
 class SampleRecord:
-    """Representasi seragam satu sampel citra beserta daftar bounding box berlabel nama kelas target."""
+    """Representasi seragam satu sampel citra beserta bounding box dan metadata audit."""
 
     dataset_name: str
     img_path: Path
     boxes: list[tuple[str, float, float, float, float]]
+    is_classification: bool = False
+    is_background: bool = False
+    auto_bbox_method: str = "gt"
+    auto_bbox_quality_ok: bool = True
+    aug_copy_idx: int = 0
 
 
 def normalize_class_key(name: str) -> str:
@@ -144,27 +152,50 @@ def _map_class_name(raw_name: str, mapping: dict[str, str]) -> str | None:
     return norm
 
 
-def _cap_samples_per_class(
+def _count_instances_per_class(samples: list[SampleRecord]) -> Counter[str]:
+    """Menghitung total instance bounding box per kelas pada daftar SampleRecord."""
+    counts: Counter[str] = Counter()
+    for rec in samples:
+        if rec.is_background:
+            continue
+        for cls_name, *_ in rec.boxes:
+            counts[cls_name] += 1
+    return counts
+
+
+def _cap_samples_by_instances(
     samples: list[SampleRecord],
-    max_per_class: int,
+    max_instances_per_class: int,
     seed: int,
 ) -> list[SampleRecord]:
-    """Membatasi jumlah citra maksimum per kelas target agar distribusi tetap seimbang dan cepat dilatih."""
-    if max_per_class <= 0:
+    """Membatasi jumlah instance maksimum per kelas agar dataset multi-objek tidak mendominasi."""
+    if max_instances_per_class <= 0:
         return samples
 
-    grouped: dict[str, list[SampleRecord]] = defaultdict(list)
-    for rec in samples:
-        if rec.boxes:
-            grouped[rec.boxes[0][0]].append(rec)
-
     rng = random.Random(seed)
-    balanced: list[SampleRecord] = []
-    for cls_name in sorted(grouped):
-        items = list(grouped[cls_name])
-        rng.shuffle(items)
-        balanced.extend(items[:max_per_class])
-    return balanced
+    shuffled = list(samples)
+    rng.shuffle(shuffled)
+
+    kept: list[SampleRecord] = []
+    inst_counts: Counter[str] = Counter()
+
+    for rec in shuffled:
+        if rec.is_background or not rec.boxes:
+            continue
+        cls_in_rec = Counter(b[0] for b in rec.boxes)
+        # Terima record jika kelas utamanya belum melebihi batas (atau masih di bawah setengah kuota)
+        can_add = all(inst_counts[c] + n <= max_instances_per_class for c, n in cls_in_rec.items())
+        if not can_add:
+            # Tetap izinkan jika ada kelas langka dalam multi-object frame yang masih < 50% kuota
+            has_underrepresented = any(inst_counts[c] < max_instances_per_class * 0.5 for c in cls_in_rec)
+            if not has_underrepresented:
+                continue
+
+        kept.append(rec)
+        for c, n in cls_in_rec.items():
+            inst_counts[c] += n
+
+    return kept
 
 
 def _discover_yolo_source_classes(source_dir: Path, ds_cfg: dict) -> list[str]:
@@ -211,7 +242,6 @@ def _find_yolo_label_for_image(
     if direct_txt.exists():
         return direct_txt
 
-    # Ganti komponen folder 'images' terakhir menjadi 'labels' (mendukung subfolder bertingkat)
     parts = list(img_path.parts)
     for idx in range(len(parts) - 1, -1, -1):
         if parts[idx].lower() in {"images", "image"}:
@@ -248,14 +278,12 @@ def _parse_yolo_line(parts: list[str]) -> tuple[int, float, float, float, float]
     if cls_id < 0:
         return None
 
-    # Format standar YOLO bbox: class_id xc yc w h
     if len(parts) == 5:
         xc, yc, w, h = coords
         if 0.0 <= xc <= 1.0 and 0.0 <= yc <= 1.0 and 0.0 < w <= 1.0 and 0.0 < h <= 1.0:
             return cls_id, xc, yc, w, h
         return None
 
-    # Format poligon segmentasi YOLO: class_id x1 y1 x2 y2 ... -> konversi ke tight bounding box
     if len(coords) >= 6 and len(coords) % 2 == 0:
         xs = np.clip(coords[0::2], 0.0, 1.0)
         ys = np.clip(coords[1::2], 0.0, 1.0)
@@ -315,7 +343,6 @@ def _resolve_filename_class(
     if not norm_prefix:
         return None
 
-    # Cek langsung pada mapping, atau cocokkan awalan terpanjang dari nama kelas sumber
     direct = _map_class_name(norm_prefix, mapping)
     if direct:
         return direct
@@ -367,7 +394,6 @@ def collect_yolo_samples(
             continue
 
         distinct_ids = {b[0] for b in parsed_boxes}
-        # Jika dataset menggandakan box ke banyak class ID per gambar, tentukan kelas asli dari nama file
         has_multi_class_dup = len(distinct_ids) >= 3 and any(
             _box_iou(parsed_boxes[0][1:], b[1:]) > 0.90 for b in parsed_boxes[1:]
         )
@@ -387,9 +413,17 @@ def collect_yolo_samples(
                     mapped_boxes.append((target_name, xc, yc, w, h))
 
         if mapped_boxes:
-            collected.append(SampleRecord(dataset_name=ds_name, img_path=img_path, boxes=mapped_boxes))
+            collected.append(
+                SampleRecord(
+                    dataset_name=ds_name,
+                    img_path=img_path,
+                    boxes=mapped_boxes,
+                    is_classification=False,
+                    auto_bbox_method="gt",
+                )
+            )
 
-    return _cap_samples_per_class(collected, max_per_class=max_per_class, seed=seed)
+    return _cap_samples_by_instances(collected, max_instances_per_class=max_per_class, seed=seed)
 
 
 def collect_voc_xml_samples(
@@ -463,67 +497,228 @@ def collect_voc_xml_samples(
                 mapped_boxes.append((target_name, xc, yc, w, h))
 
         if mapped_boxes:
-            collected.append(SampleRecord(dataset_name=ds_name, img_path=img_path, boxes=mapped_boxes))
+            collected.append(
+                SampleRecord(
+                    dataset_name=ds_name,
+                    img_path=img_path,
+                    boxes=mapped_boxes,
+                    is_classification=False,
+                    auto_bbox_method="gt",
+                )
+            )
 
-    return _cap_samples_per_class(collected, max_per_class=max_per_class, seed=seed)
+    return _cap_samples_by_instances(collected, max_instances_per_class=max_per_class, seed=seed)
+
+
+def _auto_canny(channel: np.ndarray, sigma: float = 0.33) -> np.ndarray:
+    """Menghitung deteksi tepi Canny adaptif berbasis median intensitas citra."""
+    med = float(np.median(channel))
+    lower = int(max(12, (1.0 - sigma) * med))
+    upper = int(min(255, max(lower + 25, (1.0 + sigma) * med)))
+    return cv2.Canny(channel, lower, upper)
+
+
+def _select_best_foreground_contour(
+    contours: list[np.ndarray],
+    img_w: int,
+    img_h: int,
+    min_area_ratio: float,
+    max_area_ratio: float,
+) -> tuple[np.ndarray | None, tuple[float, float, float, float] | None]:
+    """Memilih kontur objek paling representatif sambil menolak artefak penuh-frame."""
+    img_area = float(img_w * img_h)
+    best_score = -1.0
+    best_contour = None
+    best_box = None
+
+    for cnt in contours:
+        cnt_area_ratio = cv2.contourArea(cnt) / img_area
+        if cnt_area_ratio < min_area_ratio * 0.4:
+            continue
+
+        x, y, bw, bh = cv2.boundingRect(cnt)
+        box_area_ratio = (bw * bh) / img_area
+        if not (min_area_ratio <= box_area_ratio <= max_area_ratio):
+            continue
+
+        # Penalti kontur yang menempel di keempat tepi gambar (biasanya bingkai latar)
+        touches_edges = (
+            (x <= 2)
+            + (y <= 2)
+            + (x + bw >= img_w - 2)
+            + (y + bh >= img_h - 2)
+        )
+        if touches_edges == 4 and box_area_ratio > 0.80:
+            continue
+
+        xc = (x + bw / 2.0) / img_w
+        yc = (y + bh / 2.0) / img_h
+        center_dist = math.hypot(xc - 0.5, yc - 0.5)
+        centrality = max(0.15, 1.0 - center_dist)
+        edge_penalty = 0.55 if touches_edges >= 3 else 1.0
+        solidity = min(1.0, cnt_area_ratio / max(box_area_ratio, 1e-6))
+        score = box_area_ratio * centrality * edge_penalty * (0.4 + 0.6 * solidity)
+
+        if score > best_score:
+            best_score = score
+            best_contour = cnt
+            # Beri margin ketat 2% agar tepi kemasan/sayur tidak terpotong
+            pad_x = bw * 0.02
+            pad_y = bh * 0.02
+            x1 = max(0.0, x - pad_x)
+            y1 = max(0.0, y - pad_y)
+            x2 = min(float(img_w), x + bw + pad_x)
+            y2 = min(float(img_h), y + bh + pad_y)
+            best_box = (
+                float(np.clip(((x1 + x2) / 2.0) / img_w, 0.0, 1.0)),
+                float(np.clip(((y1 + y2) / 2.0) / img_h, 0.0, 1.0)),
+                float(np.clip((x2 - x1) / img_w, 0.0, 1.0)),
+                float(np.clip((y2 - y1) / img_h, 0.0, 1.0)),
+            )
+
+    return best_contour, best_box
+
+
+def _run_grabcut_foreground(
+    image: np.ndarray,
+    inset_ratio: float = 0.08,
+    iters: int = 3,
+    min_area_ratio: float = 0.04,
+    max_area_ratio: float = 0.88,
+) -> tuple[np.ndarray, np.ndarray | None, tuple[float, float, float, float] | None]:
+    """Segmentasi GrabCut pada citra downscaled agar cepat namun akurat memisahkan objek dari latar."""
+    orig_h, orig_w = image.shape[:2]
+    max_side = 320.0
+    scale = min(1.0, max_side / max(orig_w, orig_h))
+    sw = max(48, int(round(orig_w * scale)))
+    sh = max(48, int(round(orig_h * scale)))
+    small = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1.0 else image.copy()
+
+    rx = max(2, int(round(sw * inset_ratio)))
+    ry = max(2, int(round(sh * inset_ratio)))
+    rw = max(12, sw - 2 * rx)
+    rh = max(12, sh - 2 * ry)
+
+    mask = np.zeros((sh, sw), np.uint8)
+    bgd_model = np.zeros((1, 65), np.float64)
+    fgd_model = np.zeros((1, 65), np.float64)
+
+    try:
+        cv2.grabCut(small, mask, (rx, ry, rw, rh), bgd_model, fgd_model, iters, cv2.GC_INIT_WITH_RECT)
+    except cv2.error:
+        empty_mask = np.zeros((orig_h, orig_w), np.uint8)
+        return empty_mask, None, None
+
+    fg_small = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    fg_small = cv2.morphologyEx(fg_small, cv2.MORPH_OPEN, kernel)
+    fg_small = cv2.morphologyEx(fg_small, cv2.MORPH_CLOSE, kernel)
+
+    fg_mask = (
+        cv2.resize(fg_small, (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
+        if scale < 1.0
+        else fg_small
+    )
+    contours, _ = cv2.findContours(fg_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best_cnt, best_box = _select_best_foreground_contour(
+        contours,
+        orig_w,
+        orig_h,
+        min_area_ratio=min_area_ratio,
+        max_area_ratio=max_area_ratio,
+    )
+    return fg_mask, best_cnt, best_box
 
 
 def auto_bbox_opencv(
     image: np.ndarray,
-    min_area_ratio: float = 0.05,
-    max_area_ratio: float = 0.98,
+    min_area_ratio: float = 0.04,
+    max_area_ratio: float = 0.88,
 ) -> tuple[tuple[float, float, float, float], dict[str, object]]:
-    """Segmentasi Auto-BBox OpenCV: GaussianBlur -> Otsu Thresholding -> Kontur Terbesar (+ fallback)."""
-    img_h, img_w = image.shape[:2]
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-
-    # 1. Haluskan noise tekstur latar sebelum thresholding dengan GaussianBlur 5x5
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-
-    # 2. Deteksi polaritas latar (tepi gambar) agar Otsu tepat memisahkan objek dari background
-    border_pixels = np.concatenate([blurred[0, :], blurred[-1, :], blurred[:, 0], blurred[:, -1]])
-    thresh_mode = (
-        cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
-        if np.median(border_pixels) > 127
-        else cv2.THRESH_BINARY + cv2.THRESH_OTSU
-    )
-    _, otsu_mask = cv2.threshold(blurred, 0, 255, thresh_mode)
-
-    # Operasi closing ringan untuk menyambungkan bagian objek yang terputus
-    kernel = np.ones((5, 5), np.uint8)
-    otsu_mask = cv2.morphologyEx(otsu_mask, cv2.MORPH_CLOSE, kernel)
-
-    # 3. Ekstrak kontur eksternal dan pilih kontur dengan luas terbesar sebagai kandidat objek
-    contours, _ = cv2.findContours(otsu_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    largest_contour = max(contours, key=cv2.contourArea) if contours else None
-
-    used_fallback = False
-    bbox_norm = (0.5, 0.5, 0.85, 0.85)
-
-    if largest_contour is not None:
-        x, y, bw, bh = cv2.boundingRect(largest_contour)
-        box_area_ratio = (bw * bh) / float(img_w * img_h)
-        contour_area_ratio = cv2.contourArea(largest_contour) / float(img_w * img_h)
-
-        # Jika ukuran kontur wajar, konversi ke koordinat YOLO ternormalisasi; jika tidak, pakai fallback
-        if min_area_ratio <= contour_area_ratio and min_area_ratio <= box_area_ratio <= max_area_ratio:
-            xc = float(np.clip((x + bw / 2.0) / img_w, 0.0, 1.0))
-            yc = float(np.clip((y + bh / 2.0) / img_h, 0.0, 1.0))
-            w = float(np.clip(bw / img_w, 0.0, 1.0))
-            h = float(np.clip(bh / img_h, 0.0, 1.0))
-            bbox_norm = (xc, yc, w, h)
-        else:
-            used_fallback = True
+    """Auto-BBox presisi: CLAHE LAB -> Bilateral Filter -> Multi-channel Canny + Morph Closing -> GrabCut fallback."""
+    orig_h, orig_w = image.shape[:2]
+    work_scale = min(1.0, 480.0 / max(1, orig_w, orig_h))
+    if work_scale < 1.0:
+        img_w = max(32, int(round(orig_w * work_scale)))
+        img_h = max(32, int(round(orig_h * work_scale)))
+        work_img = cv2.resize(image, (img_w, img_h), interpolation=cv2.INTER_AREA)
     else:
-        used_fallback = True
+        img_w, img_h = orig_w, orig_h
+        work_img = image
+
+    # 1. CLAHE pada channel L ruang warna LAB agar kontras objek vs latar meningkat
+    lab = cv2.cvtColor(work_img, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    l_clahe = clahe.apply(l_ch)
+    clahe_bgr = cv2.cvtColor(cv2.merge((l_clahe, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+
+    # 2. Bilateral Filter untuk meredam tekstur meja/latar tanpa memudarkan tepi objek
+    bilateral = cv2.bilateralFilter(clahe_bgr, d=7, sigmaColor=50.0, sigmaSpace=50.0)
+    b_lab = cv2.cvtColor(bilateral, cv2.COLOR_BGR2LAB)
+    bl_l, bl_a, bl_b = cv2.split(b_lab)
+
+    # 3. Multi-channel Auto-Canny + Morphological Closing untuk menyambungkan batas objek
+    edges = cv2.bitwise_or(_auto_canny(bl_l), cv2.bitwise_or(_auto_canny(bl_a), _auto_canny(bl_b)))
+
+    k_size = max(5, int(round(min(img_w, img_h) * 0.025)) | 1)
+    k_size = min(k_size, 17)
+    close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size))
+    open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
+    closed_edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, close_kernel, iterations=2)
+    fg_fill = np.zeros_like(closed_edges)
+    ext_contours, _ = cv2.findContours(closed_edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if ext_contours:
+        cv2.drawContours(fg_fill, ext_contours, -1, 255, thickness=cv2.FILLED)
+    fg_fill = cv2.morphologyEx(fg_fill, cv2.MORPH_OPEN, open_kernel)
+
+    final_contours, _ = cv2.findContours(fg_fill, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best_contour, best_box = _select_best_foreground_contour(
+        final_contours,
+        img_w,
+        img_h,
+        min_area_ratio=min_area_ratio,
+        max_area_ratio=max_area_ratio,
+    )
+
+    method = "canny_morph"
+    fg_mask = fg_fill
+    quality_ok = best_box is not None
+
+    # 4. GrabCut fallback jika Canny+Morphology gagal atau kotak terlalu besar/kecil
+    if not quality_ok:
+        gc_mask, gc_cnt, gc_box = _run_grabcut_foreground(
+            bilateral,
+            inset_ratio=0.08,
+            iters=3,
+            min_area_ratio=min_area_ratio,
+            max_area_ratio=max_area_ratio,
+        )
+        if gc_box is not None:
+            best_contour = gc_cnt
+            best_box = gc_box
+            fg_mask = gc_mask
+            method = "grabcut"
+            quality_ok = True
+        else:
+            method = "failed"
+            quality_ok = False
+            best_box = (0.5, 0.5, 0.96, 0.96)
+
+    if best_contour is not None and work_scale < 1.0:
+        best_contour = np.round(best_contour.astype(np.float32) / work_scale).astype(np.int32)
 
     debug_stages = {
-        "blurred": blurred,
-        "otsu_mask": otsu_mask,
-        "contour": largest_contour,
-        "used_fallback": used_fallback,
+        "clahe_bilateral": bilateral,
+        "canny_morph": closed_edges,
+        "fg_mask": fg_mask,
+        "contour": best_contour,
+        "method": method,
+        "quality_ok": quality_ok,
+        "used_fallback": method != "canny_morph",
     }
-    return bbox_norm, debug_stages
+    return best_box, debug_stages
 
 
 def _save_auto_bbox_process_visual(
@@ -533,7 +728,7 @@ def _save_auto_bbox_process_visual(
     debug_stages: dict[str, object],
     out_path: Path,
 ) -> None:
-    """Menyimpan 1 gambar visualisasi 4-tahap segmentasi Auto-BBox OpenCV untuk dokumentasi laporan."""
+    """Menyimpan visualisasi 5-tahap segmentasi Auto-BBox OpenCV untuk dokumentasi laporan."""
     img_h, img_w = image.shape[:2]
     xc, yc, w, h = bbox_norm
     x1 = max(0, int((xc - w / 2.0) * img_w))
@@ -545,33 +740,42 @@ def _save_auto_bbox_process_visual(
     contour = debug_stages["contour"]
     if contour is not None:
         cv2.drawContours(overlay, [contour], -1, (255, 200, 0), 2)
-    cv2.rectangle(overlay, (x1, y1), (x2, y2), (46, 204, 113), 3)
-    status_tag = "FALLBACK [0.5,0.5,0.85,0.85]" if debug_stages["used_fallback"] else "AUTO-BBOX"
+    box_color = (46, 204, 113) if debug_stages["quality_ok"] else (0, 0, 255)
+    cv2.rectangle(overlay, (x1, y1), (x2, y2), box_color, 3)
+
+    area_pct = (w * h) * 100.0
+    status_tag = f"{str(debug_stages['method']).upper()} ({area_pct:.1f}%)"
     cv2.putText(
         overlay,
-        f"{target_class} ({status_tag})",
+        f"{target_class}: {status_tag}",
         (x1, max(22, y1 - 8)),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.65,
-        (46, 204, 113),
+        0.58,
+        box_color,
         2,
         cv2.LINE_AA,
     )
 
-    fig, axes = plt.subplots(1, 4, figsize=(16, 4.2))
+    fig, axes = plt.subplots(1, 5, figsize=(20, 4.2))
     axes[0].imshow(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-    axes[0].set_title("1. Citra Asli", fontweight="bold")
-    axes[1].imshow(debug_stages["blurred"], cmap="gray")
-    axes[1].set_title("2. GaussianBlur (Gray)", fontweight="bold")
-    axes[2].imshow(debug_stages["otsu_mask"], cmap="gray")
-    axes[2].set_title("3. Otsu Thresholding", fontweight="bold")
-    axes[3].imshow(cv2.cvtColor(overlay, cv2.COLOR_BGR2RGB))
-    axes[3].set_title("4. Kontur Terbesar + BBox", fontweight="bold")
+    axes[0].set_title("1. Citra Asli", fontweight="bold", fontsize=10)
+    axes[1].imshow(cv2.cvtColor(debug_stages["clahe_bilateral"], cv2.COLOR_BGR2RGB))
+    axes[1].set_title("2. CLAHE + Bilateral", fontweight="bold", fontsize=10)
+    axes[2].imshow(debug_stages["canny_morph"], cmap="gray")
+    axes[2].set_title("3. Canny + Morph Closing", fontweight="bold", fontsize=10)
+    axes[3].imshow(debug_stages["fg_mask"], cmap="gray")
+    axes[3].set_title("4. Foreground Mask", fontweight="bold", fontsize=10)
+    axes[4].imshow(cv2.cvtColor(overlay, cv2.COLOR_BGR2RGB))
+    axes[4].set_title("5. Tight BBox Overlay", fontweight="bold", fontsize=10)
 
     for ax in axes:
         ax.axis("off")
 
-    fig.suptitle(f"Proses Segmentasi Auto-BBox OpenCV — Kelas: {target_class}", fontsize=12, fontweight="bold")
+    fig.suptitle(
+        f"Proses Segmentasi Auto-BBox Presisi — Kelas: {target_class} ({status_tag})",
+        fontsize=12,
+        fontweight="bold",
+    )
     fig.tight_layout()
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
@@ -586,11 +790,10 @@ def collect_classification_folder_samples(
     saved_viz_count: int,
     max_viz_examples: int = 3,
 ) -> tuple[list[SampleRecord], int]:
-    """Mode Folder Klasifikasi: ambil label dari nama folder dan buat bounding box otomatis via OpenCV."""
+    """Mode Folder Klasifikasi: ambil label dari nama folder dan buat bounding box presisi via OpenCV."""
     ds_name = ds_cfg.get("name", source_dir.name)
     mapping = _build_normalized_mapping(ds_cfg.get("class_mapping"))
 
-    # Kumpulkan path gambar per kelas target terlebih dahulu sebelum pemrosesan OpenCV agar hemat waktu
     grouped_paths: dict[str, list[Path]] = defaultdict(list)
     for img_path in sorted(source_dir.rglob("*")):
         if not img_path.is_file() or img_path.suffix.lower() not in IMAGE_EXTENSIONS:
@@ -616,14 +819,16 @@ def collect_classification_folder_samples(
         paths = list(grouped_paths[target_name])
         rng.shuffle(paths)
         if max_per_class > 0:
-            paths = paths[:max_per_class]
+            # Ambil sedikit buffer (+25%) agar setelah audit full-frame tetap mencukupi
+            paths = paths[: int(math.ceil(max_per_class * 1.25))]
         selected_pairs.extend((target_name, p) for p in paths)
 
     viz_out_dir.mkdir(parents=True, exist_ok=True)
+    priority_viz_classes = {"mie_instan", "telur", "bawang_putih", "bawang_merah", "saus_sambal"}
     viz_classes_seen: set[str] = set()
     collected: list[SampleRecord] = []
 
-    for target_name, img_path in tqdm(selected_pairs, desc=f"[{ds_name}] Auto-BBox OpenCV"):
+    for target_name, img_path in tqdm(selected_pairs, desc=f"[{ds_name}] Auto-BBox Presisi"):
         img = cv2.imread(str(img_path))
         if img is None:
             continue
@@ -634,11 +839,19 @@ def collect_classification_folder_samples(
                 dataset_name=ds_name,
                 img_path=img_path,
                 boxes=[(target_name, *bbox_norm)],
+                is_classification=True,
+                auto_bbox_method=str(debug_stages["method"]),
+                auto_bbox_quality_ok=bool(debug_stages["quality_ok"]),
             )
         )
 
-        # Simpan hingga 3 contoh proses segmentasi auto-bbox (diutamakan kelas berbeda)
-        if saved_viz_count < max_viz_examples and (target_name not in viz_classes_seen or len(grouped_paths) == 1):
+        should_save_viz = (
+            saved_viz_count < max_viz_examples
+            and bool(debug_stages["quality_ok"])
+            and target_name not in viz_classes_seen
+            and (target_name in priority_viz_classes or len(grouped_paths) <= 3 or saved_viz_count == 0)
+        )
+        if should_save_viz:
             saved_viz_count += 1
             viz_classes_seen.add(target_name)
             viz_path = viz_out_dir / f"auto_bbox_process_{saved_viz_count}.png"
@@ -647,19 +860,144 @@ def collect_classification_folder_samples(
     return collected, saved_viz_count
 
 
+def validate_and_audit_annotations(
+    samples: list[SampleRecord],
+    max_box_area: float = 0.92,
+    min_box_area: float = 0.002,
+    min_box_side: float = 0.015,
+    min_class_keep: int = 8,
+) -> tuple[list[SampleRecord], dict[str, object]]:
+    """Mengaudit anotasi dan membuang bounding box penuh-frame (>92% area) atau cacat pemicu false positive."""
+    method_counts: Counter[str] = Counter()
+    filtered_by_class: Counter[str] = Counter()
+    refined_by_class: Counter[str] = Counter()
+
+    valid_per_class: Counter[str] = Counter()
+    tentative_kept: list[SampleRecord] = []
+    rejected_cls_records: list[SampleRecord] = []
+
+    total_boxes_raw = 0
+    total_boxes_dropped_full = 0
+    total_boxes_dropped_tiny = 0
+
+    for rec in samples:
+        if rec.is_background:
+            tentative_kept.append(rec)
+            continue
+
+        if rec.is_classification:
+            method_counts[rec.auto_bbox_method] += 1
+
+        clean_boxes: list[tuple[str, float, float, float, float]] = []
+        for cls_name, xc, yc, w, h in rec.boxes:
+            total_boxes_raw += 1
+            vals = (xc, yc, w, h)
+            if not all(math.isfinite(v) for v in vals):
+                total_boxes_dropped_tiny += 1
+                filtered_by_class[cls_name] += 1
+                continue
+
+            area = w * h
+            if area < min_box_area or w < min_box_side or h < min_box_side:
+                total_boxes_dropped_tiny += 1
+                filtered_by_class[cls_name] += 1
+                continue
+
+            if area > max_box_area or (rec.is_classification and not rec.auto_bbox_quality_ok):
+                total_boxes_dropped_full += 1
+                filtered_by_class[cls_name] += 1
+                continue
+
+            clean_boxes.append((cls_name, xc, yc, w, h))
+
+        if clean_boxes:
+            for cls_name, *_ in clean_boxes:
+                valid_per_class[cls_name] += 1
+            tentative_kept.append(
+                SampleRecord(
+                    dataset_name=rec.dataset_name,
+                    img_path=rec.img_path,
+                    boxes=clean_boxes,
+                    is_classification=rec.is_classification,
+                    is_background=False,
+                    auto_bbox_method=rec.auto_bbox_method,
+                    auto_bbox_quality_ok=True,
+                )
+            )
+        elif rec.is_classification and rec.boxes:
+            rejected_cls_records.append(rec)
+
+    # Safeguard untuk kelas sangat langka (< min_class_keep): coba GrabCut tengah yang lebih ketat
+    for rec in rejected_cls_records:
+        cls_name = rec.boxes[0][0]
+        if valid_per_class[cls_name] >= min_class_keep:
+            continue
+
+        img = cv2.imread(str(rec.img_path))
+        if img is None:
+            continue
+        _, _, tight_box = _run_grabcut_foreground(
+            img,
+            inset_ratio=0.12,
+            iters=4,
+            min_area_ratio=0.04,
+            max_area_ratio=0.86,
+        )
+        if tight_box is None:
+            if valid_per_class[cls_name] == 0:
+                tight_box = (0.5, 0.5, 0.78, 0.78)
+            else:
+                continue
+
+        valid_per_class[cls_name] += 1
+        refined_by_class[cls_name] += 1
+        tentative_kept.append(
+            SampleRecord(
+                dataset_name=rec.dataset_name,
+                img_path=rec.img_path,
+                boxes=[(cls_name, *tight_box)],
+                is_classification=True,
+                auto_bbox_method="grabcut_rescue",
+                auto_bbox_quality_ok=True,
+            )
+        )
+
+    audit_stats = {
+        "max_box_area_threshold": max_box_area,
+        "total_boxes_raw": total_boxes_raw,
+        "total_boxes_dropped_full_frame": total_boxes_dropped_full,
+        "total_boxes_dropped_degenerate": total_boxes_dropped_tiny,
+        "auto_bbox_methods": dict(method_counts),
+        "filtered_per_class": dict(filtered_by_class),
+        "rescued_per_class": dict(refined_by_class),
+        "records_before_audit": len(samples),
+        "records_after_audit": len(tentative_kept),
+    }
+
+    print("\n=== Audit Anotasi & Anti Full-Frame Bias ===")
+    print(
+        f"  Total bbox raw            : {total_boxes_raw}\n"
+        f"  Dibuang (area > {max_box_area:.0%} / gagal): {total_boxes_dropped_full}\n"
+        f"  Dibuang (terlalu kecil)   : {total_boxes_dropped_tiny}\n"
+        f"  Metode Auto-BBox          : {dict(method_counts)}\n"
+        f"  Sampel lolos audit        : {len(tentative_kept)} / {len(samples)}"
+    )
+    return tentative_kept, audit_stats
+
+
 def stratified_split_samples(
     all_samples: list[SampleRecord],
     split_ratio: dict[str, float],
     seed: int,
 ) -> dict[str, list[SampleRecord]]:
-    """Membagi dataset gabungan menjadi 70% train, 20% val, 10% test secara terstratifikasi per kelas."""
+    """Membagi dataset gabungan menjadi train/val/test secara terstratifikasi per kelas (zero leakage)."""
     r_train = float(split_ratio.get("train", 0.70))
     r_val = float(split_ratio.get("val", 0.20))
 
     by_primary_class: dict[str, list[SampleRecord]] = defaultdict(list)
     for rec in all_samples:
-        primary_cls = rec.boxes[0][0]
-        by_primary_class[primary_cls].append(rec)
+        if rec.boxes:
+            by_primary_class[rec.boxes[0][0]].append(rec)
 
     rng = random.Random(seed)
     splits: dict[str, list[SampleRecord]] = {"train": [], "val": [], "test": []}
@@ -673,6 +1011,12 @@ def stratified_split_samples(
 
         if total >= 3 and n_train == 0:
             n_train = 1
+        if total >= 3 and n_val == 0:
+            n_val = 1
+        if n_train + n_val >= total and total >= 3:
+            n_train = max(1, total - 2)
+            n_val = 1
+
         splits["train"].extend(items[:n_train])
         splits["val"].extend(items[n_train : n_train + n_val])
         splits["test"].extend(items[n_train + n_val :])
@@ -682,18 +1026,307 @@ def stratified_split_samples(
     return splits
 
 
+def balance_train_split_instances(
+    train_records: list[SampleRecord],
+    target_instances: int,
+    max_oversample_factor: int,
+    seed: int,
+) -> tuple[list[SampleRecord], list[str]]:
+    """Menyeimbangkan jumlah instance kelas di split train secara ketat via oversampling terkontrol."""
+    if target_instances <= 0:
+        return list(train_records), []
+
+    rng = random.Random(seed)
+    by_class: dict[str, list[SampleRecord]] = defaultdict(list)
+    for rec in train_records:
+        if rec.boxes and not rec.is_background:
+            by_class[rec.boxes[0][0]].append(rec)
+
+    balanced = list(train_records)
+    inst_counts = _count_instances_per_class(balanced)
+    low_source_warnings: list[str] = []
+
+    for cls_name in sorted(by_class):
+        cls_recs = by_class[cls_name]
+        raw_img_count = len(cls_recs)
+        if raw_img_count < 20:
+            low_source_warnings.append(f"{cls_name} ({raw_img_count} citra train)")
+
+        current_inst = inst_counts[cls_name]
+        if current_inst >= target_instances or raw_img_count == 0:
+            continue
+
+        avg_boxes_per_img = max(1.0, sum(sum(1 for b in r.boxes if b[0] == cls_name) for r in cls_recs) / raw_img_count)
+        needed_inst = target_instances - current_inst
+        needed_copies = int(math.ceil(needed_inst / avg_boxes_per_img))
+        max_extra = raw_img_count * max(0, max_oversample_factor - 1)
+        copies_to_add = min(needed_copies, max_extra)
+
+        for copy_i in range(copies_to_add):
+            src_rec = cls_recs[copy_i % raw_img_count]
+            if copy_i % raw_img_count == 0:
+                rng.shuffle(cls_recs)
+            balanced.append(
+                SampleRecord(
+                    dataset_name=src_rec.dataset_name,
+                    img_path=src_rec.img_path,
+                    boxes=list(src_rec.boxes),
+                    is_classification=src_rec.is_classification,
+                    is_background=False,
+                    auto_bbox_method=src_rec.auto_bbox_method,
+                    auto_bbox_quality_ok=src_rec.auto_bbox_quality_ok,
+                    aug_copy_idx=copy_i + 1,
+                )
+            )
+
+    rng.shuffle(balanced)
+    return balanced, low_source_warnings
+
+
+def augment_oversampled_record(
+    image: np.ndarray,
+    yolo_boxes: list[tuple[int, float, float, float, float]],
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, list[tuple[int, float, float, float, float]]]:
+    """Augmentasi ringan bbox-aman pada salinan oversampling agar tidak menjadi duplikat identik."""
+    out = image.copy()
+    boxes = list(yolo_boxes)
+
+    # 1. Random horizontal flip
+    if rng.random() < 0.5:
+        out = cv2.flip(out, 1)
+        boxes = [(c, 1.0 - xc, yc, w, h) for c, xc, yc, w, h in boxes]
+
+    # 2. Random scale-out dengan padding warna median tepi (simulasi jarak kamera bervariasi)
+    scale = float(rng.uniform(0.80, 0.98))
+    h, w = out.shape[:2]
+    nw = max(16, int(round(w * scale)))
+    nh = max(16, int(round(h * scale)))
+    resized = cv2.resize(out, (nw, nh), interpolation=cv2.INTER_AREA)
+
+    pad_x_total = w - nw
+    pad_y_total = h - nh
+    pad_left = int(rng.integers(0, max(1, pad_x_total + 1)))
+    pad_top = int(rng.integers(0, max(1, pad_y_total + 1)))
+    pad_right = pad_x_total - pad_left
+    pad_bottom = pad_y_total - pad_top
+
+    border_color = tuple(int(v) for v in np.median(out.reshape(-1, 3), axis=0))
+    out = cv2.copyMakeBorder(
+        resized,
+        pad_top,
+        pad_bottom,
+        pad_left,
+        pad_right,
+        borderType=cv2.BORDER_CONSTANT,
+        value=border_color,
+    )
+
+    new_boxes: list[tuple[int, float, float, float, float]] = []
+    for c, xc, yc, bw, bh in boxes:
+        n_xc = float(np.clip((xc * nw + pad_left) / w, 0.0, 1.0))
+        n_yc = float(np.clip((yc * nh + pad_top) / h, 0.0, 1.0))
+        n_bw = float(np.clip((bw * nw) / w, 0.0, 1.0))
+        n_bh = float(np.clip((bh * nh) / h, 0.0, 1.0))
+        if n_bw > 0.01 and n_bh > 0.01:
+            new_boxes.append((c, n_xc, n_yc, n_bw, n_bh))
+
+    # 3. Mild brightness & saturation jitter
+    hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV).astype(np.float32)
+    hsv[:, :, 1] = np.clip(hsv[:, :, 1] * rng.uniform(0.88, 1.12), 0.0, 255.0)
+    hsv[:, :, 2] = np.clip(hsv[:, :, 2] * rng.uniform(0.88, 1.12), 0.0, 255.0)
+    out = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+
+    return out, new_boxes
+
+
+def synthesize_low_light_image(
+    image: np.ndarray,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, dict[str, float]]:
+    """Mensimulasikan kondisi kamera HP di ruangan redup (Gamma Darkening + Cast Shadow + ISO Noise + Motion Blur)."""
+    h, w = image.shape[:2]
+
+    # 1. Random Gamma Darkening (gamma in [1.8, 3.2])
+    gamma = float(rng.uniform(1.8, 3.2))
+    dark = apply_gamma(image, gamma=gamma).astype(np.float32)
+
+    # 2. Pergeseran suhu warna lampu ruangan ringan (kuning hangat atau redup dingin)
+    if rng.random() < 0.7:
+        tint = np.array(
+            [rng.uniform(0.85, 1.05), rng.uniform(0.92, 1.04), rng.uniform(0.96, 1.15)],
+            dtype=np.float32,
+        )
+        dark *= tint.reshape(1, 1, 3)
+
+    # 3. Random Cast Shadow (poligon semi-transparan dengan tepi halus)
+    shadow_alpha = float(rng.uniform(0.35, 0.70))
+    n_verts = int(rng.integers(3, 6))
+    cx = float(rng.uniform(0.15, 0.85)) * w
+    cy = float(rng.uniform(0.15, 0.85)) * h
+    rad_x = float(rng.uniform(0.28, 0.65)) * w
+    rad_y = float(rng.uniform(0.28, 0.65)) * h
+    angles = np.sort(rng.uniform(0.0, 2.0 * np.pi, size=n_verts))
+    pts = np.stack(
+        [
+            np.clip(cx + rad_x * np.cos(angles) * rng.uniform(0.7, 1.2, size=n_verts), 0, w - 1),
+            np.clip(cy + rad_y * np.sin(angles) * rng.uniform(0.7, 1.2, size=n_verts), 0, h - 1),
+        ],
+        axis=1,
+    ).astype(np.int32)
+
+    shadow_mask = np.ones((h, w), dtype=np.float32)
+    cv2.fillPoly(shadow_mask, [pts], shadow_alpha)
+    blur_k = int(rng.choice([31, 41, 51, 61]))
+    shadow_mask = cv2.GaussianBlur(shadow_mask, (blur_k, blur_k), 0)
+    dark *= shadow_mask[:, :, None]
+
+    # 4. Gaussian Sensor Noise (ISO tinggi saat gelap)
+    noise_sigma = float(rng.uniform(6.0, 18.0))
+    noise = rng.normal(0.0, noise_sigma, size=dark.shape).astype(np.float32)
+    dark = np.clip(dark + noise, 0.0, 255.0).astype(np.uint8)
+
+    # 5. Sedikit Motion Blur (probabilitas 50%)
+    motion_k = 0
+    if rng.random() < 0.50:
+        motion_k = int(rng.choice([3, 5]))
+        kernel = np.zeros((motion_k, motion_k), dtype=np.float32)
+        kernel[motion_k // 2, :] = 1.0
+        angle = float(rng.uniform(0.0, 180.0))
+        rot_mat = cv2.getRotationMatrix2D((motion_k / 2.0 - 0.5, motion_k / 2.0 - 0.5), angle, 1.0)
+        kernel = cv2.warpAffine(kernel, rot_mat, (motion_k, motion_k))
+        s = float(kernel.sum())
+        if s > 1e-6:
+            kernel /= s
+            dark = cv2.filter2D(dark, -1, kernel)
+
+    return dark, {"gamma": gamma, "shadow_alpha": shadow_alpha, "noise_sigma": noise_sigma, "motion_k": float(motion_k)}
+
+
+def generate_synthetic_background(
+    width: int = 640,
+    height: int = 640,
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Menghasilkan citra hard negative / latar belakang kosong realistis (meja, keramik, gelap, bokeh, kain)."""
+    if rng is None:
+        rng = np.random.default_rng()
+
+    style = int(rng.integers(0, 5))
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+    xn = xx / max(1, width - 1)
+    yn = yy / max(1, height - 1)
+
+    if style == 0:
+        # Tekstur meja kayu / laminasi matte dengan gradasi pencahayaan
+        base_bgr = np.array([rng.uniform(45, 110), rng.uniform(75, 145), rng.uniform(100, 185)], dtype=np.float32)
+        grain_freq = rng.uniform(14.0, 40.0)
+        grain = np.sin(yn * grain_freq + rng.normal(0.0, 0.25, size=(height, width))) * rng.uniform(6.0, 16.0)
+        grad = (0.78 + 0.35 * (xn * rng.uniform(0.3, 1.0) + yn * rng.uniform(0.0, 0.6))).astype(np.float32)
+        img = np.clip(base_bgr.reshape(1, 1, 3) * grad[:, :, None] + grain[:, :, None], 0.0, 255.0).astype(np.uint8)
+        img = cv2.GaussianBlur(img, (7, 7), 0)
+    elif style == 1:
+        # Permukaan meja keramik / dapur dengan garis nat halus
+        base_val = rng.uniform(130, 220)
+        base_bgr = np.array([base_val + rng.uniform(-10, 10), base_val + rng.uniform(-8, 8), base_val + rng.uniform(-10, 10)], dtype=np.float32)
+        img = np.tile(base_bgr.reshape(1, 1, 3), (height, width, 1))
+        step = int(rng.integers(90, 180))
+        img[::step, :, :] *= 0.82
+        img[:, ::step, :] *= 0.82
+        shade = 0.80 + 0.25 * (1.0 - xn * 0.5 - yn * 0.5)
+        img = np.clip(img * shade[:, :, None], 0.0, 255.0).astype(np.uint8)
+        img = cv2.GaussianBlur(img, (5, 5), 0)
+    elif style == 2:
+        # Bokeh / background ruangan buram (out-of-focus)
+        low_res = rng.uniform(25, 210, size=(12, 12, 3)).astype(np.float32)
+        img = cv2.resize(low_res, (width, height), interpolation=cv2.INTER_CUBIC)
+        img = cv2.GaussianBlur(np.clip(img, 0, 255).astype(np.uint8), (35, 35), 0)
+    elif style == 3:
+        # Permukaan gelap low-light + vignet + bayangan kuat + ISO noise
+        base_bgr = np.array([rng.uniform(20, 65), rng.uniform(25, 75), rng.uniform(30, 85)], dtype=np.float32)
+        vignette = 1.0 - 0.55 * (((xn - 0.5) ** 2 + (yn - 0.5) ** 2) * 2.0)
+        img = np.clip(base_bgr.reshape(1, 1, 3) * np.clip(vignette, 0.25, 1.0)[:, :, None], 0.0, 255.0).astype(np.uint8)
+        img, _ = synthesize_low_light_image(img, rng)
+    else:
+        # Kain / dinding / warna kulit netral dengan bayangan lembut (anti false positive tangan/meja)
+        base_bgr = np.array([rng.uniform(70, 145), rng.uniform(95, 175), rng.uniform(125, 205)], dtype=np.float32)
+        diag = 0.75 + 0.35 * (0.6 * xn + 0.4 * yn)
+        img = np.clip(base_bgr.reshape(1, 1, 3) * diag[:, :, None], 0.0, 255.0).astype(np.uint8)
+        img = cv2.GaussianBlur(img, (15, 15), 0)
+
+    # Tambahkan noise sensor ringan pada semua varian agar tekstur tidak terlalu halus buatan
+    sensor_noise = rng.normal(0.0, rng.uniform(2.5, 7.5), size=img.shape).astype(np.float32)
+    return np.clip(img.astype(np.float32) + sensor_noise, 0.0, 255.0).astype(np.uint8)
+
+
+def _discover_background_images(backgrounds_dir: Path | None) -> list[Path]:
+    """Mencari foto background kosong dari folder raw/backgrounds atau datasets/backgrounds."""
+    candidates: list[Path] = []
+    search_dirs: list[Path] = []
+    if backgrounds_dir is not None:
+        search_dirs.append(backgrounds_dir)
+    for default_rel in (Path("datasets/raw/backgrounds"), Path("datasets/backgrounds")):
+        p = (BASE_DIR / default_rel).resolve()
+        if p not in search_dirs:
+            search_dirs.append(p)
+
+    for root in search_dirs:
+        if root.exists():
+            for p in sorted(root.rglob("*")):
+                if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS:
+                    candidates.append(p)
+            if candidates:
+                break
+    return candidates
+
+
+def _build_safe_stem(
+    dataset_name: str,
+    orig_stem: str,
+    idx: int,
+    copy_suffix: str = "",
+) -> str:
+    """Membuat nama file pendek + hash deterministik agar aman dari batas Windows MAX_PATH (260 karakter)."""
+    ds_part = re.sub(r"[^a-zA-Z0-9_-]+", "_", dataset_name).strip("_")[:16] or "ds"
+    orig_part = re.sub(r"[^a-zA-Z0-9_-]+", "_", orig_stem).strip("_")[:28] or "img"
+    short_hash = hashlib.md5(f"{dataset_name}/{orig_stem}".encode("utf-8")).hexdigest()[:8]
+    return f"{ds_part}_{orig_part}_{short_hash}_{idx:05d}{copy_suffix}"
+
+
 def write_merged_yolo_dataset(
     splits: dict[str, list[SampleRecord]],
     class_to_id: dict[str, int],
     merged_dir: Path,
     apply_preprocess: bool = False,
     target_size: int = 640,
-) -> Counter[int]:
-    """Menulis seluruh gambar & label YOLO tergabung ke cv_pipeline/datasets/merged/."""
+    low_light_copies: int = 1,
+    bg_ratio: float = 0.125,
+    backgrounds_dir: Path | None = None,
+    seed: int = 42,
+) -> tuple[dict[str, Counter[int]], dict[str, dict[str, int]]]:
+    """Menulis dataset YOLO tergabung + low-light augmentation (train) + hard negative backgrounds (train & val)."""
     if merged_dir.exists():
         shutil.rmtree(merged_dir)
 
-    class_image_counts: Counter[int] = Counter()
+    rng = np.random.default_rng(seed)
+    real_bg_paths = _discover_background_images(backgrounds_dir)
+    if real_bg_paths:
+        perm = rng.permutation(len(real_bg_paths))
+        real_bg_paths = [real_bg_paths[i] for i in perm]
+        n_bg_train_pool = int(round(len(real_bg_paths) * 0.78))
+        real_bg_split = {
+            "train": real_bg_paths[:n_bg_train_pool],
+            "val": real_bg_paths[n_bg_train_pool:],
+        }
+        print(f"[INFO] Ditemukan {len(real_bg_paths)} foto background asli (train={len(real_bg_split['train'])}, val={len(real_bg_split['val'])}).")
+    else:
+        real_bg_split = {"train": [], "val": []}
+        print("[INFO] Folder datasets/raw/backgrounds/ kosong/belum ada -> memakai generator background sintetis.")
+
+    split_instance_counts: dict[str, Counter[int]] = {s: Counter() for s in splits}
+    split_summary_counts: dict[str, dict[str, int]] = {}
+    low_light_preview_pairs: list[tuple[np.ndarray, np.ndarray, str]] = []
+    hard_negative_previews: list[tuple[np.ndarray, str]] = []
 
     for split_name, records in splits.items():
         img_out_dir = merged_dir / "images" / split_name
@@ -701,35 +1334,169 @@ def write_merged_yolo_dataset(
         img_out_dir.mkdir(parents=True, exist_ok=True)
         lbl_out_dir.mkdir(parents=True, exist_ok=True)
 
+        positive_written = 0
         for idx, rec in enumerate(tqdm(records, desc=f"Menulis split {split_name}")):
-            stem = f"{rec.dataset_name}_{rec.img_path.stem}_{idx:05d}"
-            dst_img = img_out_dir / f"{stem}{rec.img_path.suffix.lower()}"
-            dst_lbl = lbl_out_dir / f"{stem}.txt"
+            img = cv2.imread(str(rec.img_path))
+            if img is None:
+                continue
 
             yolo_boxes = [
                 (class_to_id[cls_name], xc, yc, w, h)
                 for cls_name, xc, yc, w, h in rec.boxes
                 if cls_name in class_to_id
             ]
+            if not yolo_boxes:
+                continue
+
+            if split_name == "train" and rec.aug_copy_idx > 0:
+                img, yolo_boxes = augment_oversampled_record(img, yolo_boxes, rng)
+                if not yolo_boxes:
+                    continue
+
+            copy_suffix = f"_bal{rec.aug_copy_idx:03d}" if rec.aug_copy_idx > 0 else ""
+            stem = _build_safe_stem(rec.dataset_name, rec.img_path.stem, idx, copy_suffix=copy_suffix)
+            ext = ".jpg"
 
             if apply_preprocess:
-                img = cv2.imread(str(rec.img_path))
-                if img is None:
-                    continue
                 orig_h, orig_w = img.shape[:2]
-                processed_img, scale, pad = preprocess_image(img, target_size=target_size, return_meta=True)
-                yolo_boxes = adjust_yolo_bboxes(yolo_boxes, orig_w, orig_h, target_size, scale, pad)
-                cv2.imwrite(str(dst_img), processed_img)
+                out_img, scale, pad = preprocess_image(img, target_size=target_size, return_meta=True)
+                out_boxes = adjust_yolo_bboxes(yolo_boxes, orig_w, orig_h, target_size, scale, pad)
             else:
-                shutil.copy2(rec.img_path, dst_img)
+                out_img = img
+                out_boxes = yolo_boxes
 
-            for cls_id in {b[0] for b in yolo_boxes}:
-                class_image_counts[cls_id] += 1
+            if not out_boxes:
+                continue
 
-            label_lines = [f"{c} {xc:.6f} {yc:.6f} {w:.6f} {h:.6f}" for c, xc, yc, w, h in yolo_boxes]
-            dst_lbl.write_text("\n".join(label_lines) + ("\n" if label_lines else ""), encoding="utf-8")
+            dst_img = img_out_dir / f"{stem}{ext}"
+            dst_lbl = lbl_out_dir / f"{stem}.txt"
+            if not cv2.imwrite(str(dst_img), out_img):
+                continue
+            label_lines = [f"{c} {xc:.6f} {yc:.6f} {w:.6f} {h:.6f}" for c, xc, yc, w, h in out_boxes]
+            dst_lbl.write_text("\n".join(label_lines) + "\n", encoding="utf-8")
+            positive_written += 1
 
-    return class_image_counts
+            for b in out_boxes:
+                split_instance_counts[split_name][b[0]] += 1
+
+            # Offline Low-Light Synthetic Augmentation KHUSUS split train
+            if split_name == "train" and low_light_copies > 0:
+                for ll_idx in range(low_light_copies):
+                    dark_raw, _ = synthesize_low_light_image(img, rng)
+                    if apply_preprocess:
+                        orig_h, orig_w = dark_raw.shape[:2]
+                        dark_out, scale, pad = preprocess_image(dark_raw, target_size=target_size, return_meta=True)
+                        dark_boxes = adjust_yolo_bboxes(yolo_boxes, orig_w, orig_h, target_size, scale, pad)
+                    else:
+                        dark_out = dark_raw
+                        dark_boxes = out_boxes
+
+                    if not dark_boxes:
+                        continue
+
+                    ll_stem = f"{stem}_lowlight{ll_idx + 1}"
+                    if not cv2.imwrite(str(img_out_dir / f"{ll_stem}{ext}"), dark_out):
+                        continue
+                    ll_lines = [f"{c} {xc:.6f} {yc:.6f} {w:.6f} {h:.6f}" for c, xc, yc, w, h in dark_boxes]
+                    (lbl_out_dir / f"{ll_stem}.txt").write_text("\n".join(ll_lines) + "\n", encoding="utf-8")
+                    positive_written += 1
+
+                    for b in dark_boxes:
+                        split_instance_counts[split_name][b[0]] += 1
+
+                    if len(low_light_preview_pairs) < 4 and rec.aug_copy_idx == 0:
+                        low_light_preview_pairs.append((img, dark_raw, rec.boxes[0][0]))
+
+        # Injeksi 10-15% Hard Negative / Background Samples ke train & val
+        bg_written = 0
+        if split_name in {"train", "val"} and bg_ratio > 0.0 and positive_written > 0:
+            n_bg = max(1, int(round(positive_written * bg_ratio / max(1e-6, 1.0 - bg_ratio))))
+            real_pool = real_bg_split.get(split_name, [])
+
+            for bg_i in range(n_bg):
+                bg_src_tag = "synth"
+                if bg_i < len(real_pool):
+                    bg_img = cv2.imread(str(real_pool[bg_i]))
+                    bg_src_tag = "real"
+                    if bg_img is None:
+                        bg_img = generate_synthetic_background(target_size, target_size, rng=rng)
+                        bg_src_tag = "synth"
+                else:
+                    bg_img = generate_synthetic_background(target_size, target_size, rng=rng)
+
+                if apply_preprocess:
+                    bg_img = preprocess_image(bg_img, target_size=target_size, return_meta=False)
+
+                bg_stem = f"hard_negative_{split_name}_{bg_src_tag}_{bg_i:05d}"
+                cv2.imwrite(str(img_out_dir / f"{bg_stem}.jpg"), bg_img)
+                (lbl_out_dir / f"{bg_stem}.txt").write_text("", encoding="utf-8")
+                bg_written += 1
+
+                if split_name == "train" and len(hard_negative_previews) < 6:
+                    hard_negative_previews.append((bg_img, f"BG ({bg_src_tag}) #{bg_i + 1}"))
+
+        total_split_imgs = positive_written + bg_written
+        split_summary_counts[split_name] = {
+            "positive_images": positive_written,
+            "background_images": bg_written,
+            "total_images": total_split_imgs,
+            "total_instances": sum(split_instance_counts[split_name].values()),
+        }
+
+    # Simpan preview visual low-light & hard negative untuk laporan
+    viz_out_dir = BASE_DIR / "outputs" / "dataset_viz"
+    viz_out_dir.mkdir(parents=True, exist_ok=True)
+    if low_light_preview_pairs:
+        _save_low_light_aug_visual(low_light_preview_pairs, viz_out_dir / "low_light_augmentation_samples.png")
+    if hard_negative_previews:
+        _save_hard_negative_visual(hard_negative_previews, viz_out_dir / "hard_negative_samples.png")
+
+    return split_instance_counts, split_summary_counts
+
+
+def _save_low_light_aug_visual(
+    pairs: list[tuple[np.ndarray, np.ndarray, str]],
+    out_path: Path,
+) -> None:
+    """Menyimpan perbandingan citra normal vs hasil augmentasi sintetis low-light."""
+    n = len(pairs)
+    fig, axes = plt.subplots(n, 2, figsize=(10, 3.6 * n))
+    if n == 1:
+        axes = np.array([axes])
+    for row_idx, (orig_img, dark_img, cls_name) in enumerate(pairs):
+        axes[row_idx, 0].imshow(cv2.cvtColor(orig_img, cv2.COLOR_BGR2RGB))
+        axes[row_idx, 0].set_title(f"Original ({cls_name})", fontweight="bold", fontsize=10)
+        axes[row_idx, 0].axis("off")
+
+        axes[row_idx, 1].imshow(cv2.cvtColor(dark_img, cv2.COLOR_BGR2RGB))
+        axes[row_idx, 1].set_title(f"Low-Light Aug ({cls_name})", fontweight="bold", fontsize=10)
+        axes[row_idx, 1].axis("off")
+
+    fig.suptitle("Contoh Offline Low-Light Augmentation (Split Train)", fontsize=12, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+
+
+def _save_hard_negative_visual(
+    previews: list[tuple[np.ndarray, str]],
+    out_path: Path,
+) -> None:
+    """Menyimpan grid contoh hard negative / background samples (label kosong)."""
+    fig, axes = plt.subplots(2, 3, figsize=(13, 8))
+    for idx, ax in enumerate(axes.ravel()):
+        if idx >= len(previews):
+            ax.axis("off")
+            continue
+        img, title = previews[idx]
+        ax.imshow(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+        ax.set_title(title, fontsize=10, fontweight="bold")
+        ax.axis("off")
+
+    fig.suptitle("Contoh Hard Negative / Background Samples (Label .txt Kosong)", fontsize=12, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
 
 
 def generate_data_yaml(merged_dir: Path, class_names: list[str], yaml_out_path: Path) -> Path:
@@ -750,38 +1517,58 @@ def generate_data_yaml(merged_dir: Path, class_names: list[str], yaml_out_path: 
 def save_dataset_visualizations(
     merged_dir: Path,
     class_names: list[str],
-    class_image_counts: Counter[int],
+    raw_instance_counts: Counter[str],
+    split_instance_counts: dict[str, Counter[int]],
     viz_out_dir: Path,
 ) -> None:
-    """Menyimpan grafik distribusi kelas & 6 sampel gambar beranotasi ke outputs/dataset_viz/ untuk Bab 2."""
+    """Menyimpan grafik distribusi Before-After balancing dan sampel gambar beranotasi untuk laporan."""
     viz_out_dir.mkdir(parents=True, exist_ok=True)
 
-    counts = [class_image_counts.get(idx, 0) for idx in range(len(class_names))]
-    fig_width = max(10, len(class_names) * 0.65)
+    before_vals = [raw_instance_counts.get(name, 0) for name in class_names]
+    train_after_vals = [split_instance_counts["train"].get(idx, 0) for idx in range(len(class_names))]
+
+    fig_width = max(12, len(class_names) * 0.65)
+    x = np.arange(len(class_names))
+    bar_w = 0.38
+
+    fig_ba, ax_ba = plt.subplots(figsize=(fig_width, 6.0))
+    ax_ba.bar(x - bar_w / 2, before_vals, width=bar_w, color="#C44E52", alpha=0.85, label="Before (Raw Instances)")
+    ax_ba.bar(x + bar_w / 2, train_after_vals, width=bar_w, color="#4C72B0", alpha=0.90, label="After (Train Balanced + Low-Light)")
+    ax_ba.set_xticks(x)
+    ax_ba.set_xticklabels(class_names, rotation=40, ha="right", fontsize=9)
+    ax_ba.set_ylabel("Jumlah Instance Bounding Box", fontsize=11)
+    ax_ba.set_title("Perbandingan Distribusi Instance per Kelas: Sebelum vs Sesudah Balancing", fontsize=13, fontweight="bold")
+    ax_ba.legend()
+    ax_ba.grid(axis="y", linestyle="--", alpha=0.4)
+    fig_ba.tight_layout()
+    fig_ba.savefig(viz_out_dir / "class_distribution_before_after.png", dpi=200, bbox_inches="tight")
+    plt.close(fig_ba)
+
+    # Grafik distribusi final split train
     fig, ax = plt.subplots(figsize=(fig_width, 5.5))
     colors = plt.cm.tab20(np.linspace(0, 1, max(1, len(class_names))))
-    bars = ax.bar(class_names, counts, color=colors, edgecolor="#333333", linewidth=0.7)
-
-    for bar, count in zip(bars, counts):
+    bars = ax.bar(class_names, train_after_vals, color=colors, edgecolor="#333333", linewidth=0.7)
+    max_val = max(train_after_vals, default=1)
+    for bar, count in zip(bars, train_after_vals):
         ax.text(
             bar.get_x() + bar.get_width() / 2.0,
-            bar.get_height() + max(counts, default=1) * 0.015,
+            bar.get_height() + max_val * 0.015,
             str(count),
             ha="center",
             va="bottom",
-            fontsize=9,
+            fontsize=8,
             fontweight="bold",
         )
-
-    ax.set_title("Distribusi Jumlah Citra per Kelas (Dataset Gabungan)", fontsize=13, fontweight="bold")
+    ax.set_title("Distribusi Jumlah Instance per Kelas (Train Split Setelah Balancing)", fontsize=13, fontweight="bold")
     ax.set_xlabel("Kelas Bahan Makanan", fontsize=11)
-    ax.set_ylabel("Jumlah Citra", fontsize=11)
-    ax.tick_params(axis="x", rotation=35)
+    ax.set_ylabel("Jumlah Instance", fontsize=11)
+    ax.tick_params(axis="x", rotation=40)
     ax.grid(axis="y", linestyle="--", alpha=0.4)
     fig.tight_layout()
     fig.savefig(viz_out_dir / "class_distribution.png", dpi=200, bbox_inches="tight")
     plt.close(fig)
 
+    # 6 sampel gambar beranotasi dari split train
     train_img_dir = merged_dir / "images" / "train"
     train_lbl_dir = merged_dir / "labels" / "train"
     sample_candidates: list[tuple[Path, list[tuple[int, float, float, float, float]]]] = []
@@ -799,7 +1586,7 @@ def save_dataset_visualizations(
         if not boxes:
             continue
 
-        if boxes[0][0] not in seen_classes or len(sample_candidates) >= len(class_names):
+        if boxes[0][0] not in seen_classes:
             seen_classes.add(boxes[0][0])
             sample_candidates.append((img_path, boxes))
         if len(sample_candidates) >= 6:
@@ -855,11 +1642,11 @@ def save_dataset_visualizations(
         ax.set_title(f"Sampel {idx + 1}: {img_path.name}", fontsize=9)
         ax.axis("off")
 
-    fig_samples.suptitle("6 Sampel Dataset Gabungan & Anotasi Bounding Box (Train Split)", fontsize=13, fontweight="bold")
+    fig_samples.suptitle("6 Sampel Dataset Gabungan & Anotasi Tight Bounding Box", fontsize=13, fontweight="bold")
     fig_samples.tight_layout()
     fig_samples.savefig(viz_out_dir / "sample_annotations.png", dpi=200, bbox_inches="tight")
     plt.close(fig_samples)
-    print(f"[INFO] Visualisasi Bab 2 berhasil disimpan ke: {viz_out_dir}")
+    print(f"[INFO] Visualisasi dataset berhasil disimpan ke: {viz_out_dir}")
 
 
 def _print_dataset_collection_summary(ds_name: str, fmt: str, ds_samples: list[SampleRecord]) -> None:
@@ -877,28 +1664,70 @@ def _print_dataset_collection_summary(ds_name: str, fmt: str, ds_samples: list[S
         print(f"  - {cls_name:<18}: {cnt} citra")
 
 
-def _print_merged_summary(
-    per_dataset_totals: dict[str, int],
+def _print_balance_comparison_table(
     class_names: list[str],
-    class_image_counts: Counter[int],
-    splits: dict[str, list[SampleRecord]],
+    raw_img_counts: Counter[str],
+    raw_inst_counts: Counter[str],
+    audit_stats: dict[str, object],
+    split_instance_counts: dict[str, Counter[int]],
+    split_summary_counts: dict[str, dict[str, int]],
+    low_source_warnings: list[str],
 ) -> None:
-    """Mencetak ringkasan akhir seluruh dataset gabungan di terminal."""
-    print("\n=== Ringkasan Akhir Dataset Gabungan ===")
-    print("Per Dataset:")
-    for ds_name, total in per_dataset_totals.items():
-        print(f"  - {ds_name:<20}: {total} citra")
-    print(
-        f"Split: Train={len(splits['train'])} | Val={len(splits['val'])} | Test={len(splits['test'])}"
+    """Mencetak tabel lengkap Before vs After balancing, termasuk rasio imbalance & persentase background."""
+    filtered_per_cls: dict[str, int] = audit_stats.get("filtered_per_class", {})  # type: ignore[assignment]
+
+    print("\n=== Tabel Statistik Kelas: Sebelum vs Sesudah Audit & Balancing ===")
+    header = (
+        f"{'ID':>3}  {'Kelas':<18} | {'RawImg':>6} {'RawInst':>7} {'DropFF':>6} | "
+        f"{'TrainInst':>9} {'ValInst':>7} {'TestInst':>8}"
     )
-    print(f"Per Kelas ({len(class_names)} kelas):")
+    print(header)
+    print("-" * len(header))
+
+    before_list: list[int] = []
+    after_list: list[int] = []
     for idx, cls_name in enumerate(class_names):
-        print(f"  [{idx:02d}] {cls_name:<18}: {class_image_counts.get(idx, 0)} citra")
+        r_img = raw_img_counts.get(cls_name, 0)
+        r_inst = raw_inst_counts.get(cls_name, 0)
+        drop_ff = int(filtered_per_cls.get(cls_name, 0))
+        tr_inst = split_instance_counts["train"].get(idx, 0)
+        va_inst = split_instance_counts["val"].get(idx, 0)
+        te_inst = split_instance_counts["test"].get(idx, 0)
+        before_list.append(r_inst)
+        after_list.append(tr_inst)
+        print(
+            f"{idx:03d}  {cls_name:<18} | {r_img:6d} {r_inst:7d} {drop_ff:6d} | "
+            f"{tr_inst:9d} {va_inst:7d} {te_inst:8d}"
+        )
+
+    before_min = max(1, min((v for v in before_list if v > 0), default=1))
+    after_min = max(1, min((v for v in after_list if v > 0), default=1))
+    before_ratio = max(before_list, default=0) / before_min
+    after_ratio = max(after_list, default=0) / after_min
+
+    print("-" * len(header))
+    print(f"Imbalance Ratio (Max/Min Instances): Before = {before_ratio:.2f}x  -->  After (Train) = {after_ratio:.2f}x")
+    print("\nRingkasan Split & Hard Negative (Background) Injection:")
+    for split_name in ("train", "val", "test"):
+        st = split_summary_counts.get(split_name, {})
+        tot_img = max(1, st.get("total_images", 0))
+        bg_img = st.get("background_images", 0)
+        bg_pct = (bg_img / tot_img) * 100.0
+        print(
+            f"  - {split_name:<5}: total={st.get('total_images', 0):5d} citra "
+            f"(positif={st.get('positive_images', 0):5d}, background={bg_img:4d} [{bg_pct:.1f}%]), "
+            f"instances={st.get('total_instances', 0):5d}"
+        )
+
+    if low_source_warnings:
+        print("\n[WARN] Kelas berikut memiliki < 20 citra train asli (disarankan tambah foto nyata):")
+        for item in low_source_warnings:
+            print(f"  - {item}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Multi-Dataset Preparation (YOLO / VOC XML / Classification Auto-BBox / Local YOLO)"
+        description="Multi-Dataset Preparation (Auto-BBox Presisi, Audit Anti-FP, Hard Negatives, Low-Light Aug, Balancing)"
     )
     parser.add_argument(
         "--config",
@@ -909,7 +1738,43 @@ def main() -> None:
     parser.add_argument(
         "--preprocess",
         action="store_true",
-        help="Terapkan Hybrid OpenCV preprocessing (Letterbox + Bilateral + CLAHE) ke dataset merged.",
+        help="Terapkan pipeline low-light enhancement + letterbox ke gambar merged.",
+    )
+    parser.add_argument(
+        "--backgrounds-dir",
+        type=str,
+        default=str(BASE_DIR / "datasets" / "raw" / "backgrounds"),
+        help="Folder foto background kosong untuk hard negative samples.",
+    )
+    parser.add_argument(
+        "--bg-ratio",
+        type=float,
+        default=0.125,
+        help="Target proporsi hard negative background di split train & val (default: 0.125 = 12.5%%).",
+    )
+    parser.add_argument(
+        "--low-light-copies",
+        type=int,
+        default=1,
+        help="Jumlah variasi low-light offline per citra positif di split train (default: 1).",
+    )
+    parser.add_argument(
+        "--max-box-area",
+        type=float,
+        default=0.92,
+        help="Batas maksimal luas BBox (rasio area gambar) sebelum dianggap full-frame bias (default: 0.92).",
+    )
+    parser.add_argument(
+        "--target-train-instances",
+        type=int,
+        default=0,
+        help="Target instance per kelas di split train setelah balancing (0 = otomatis dari global_max * r_train).",
+    )
+    parser.add_argument(
+        "--max-oversample-factor",
+        type=int,
+        default=16,
+        help="Batas maksimal pengali oversampling kelas minoritas di train (default: 16).",
     )
     args = parser.parse_args()
 
@@ -922,12 +1787,14 @@ def main() -> None:
     merged_dir = out_rel if out_rel.is_absolute() else (BASE_DIR / out_rel)
     viz_out_dir = BASE_DIR / "outputs" / "dataset_viz"
     data_yaml_path = BASE_DIR / "data.yaml"
+    bg_dir = Path(args.backgrounds_dir)
+    if not bg_dir.is_absolute():
+        bg_dir = (BASE_DIR / bg_dir).resolve()
 
     all_samples: list[SampleRecord] = []
     per_dataset_totals: dict[str, int] = {}
     saved_auto_bbox_viz = 0
 
-    # Iterasi setiap sumber dataset aktif pada datasets_config.yaml
     for ds_cfg in config["datasets"]:
         ds_name = str(ds_cfg.get("name", "-"))
         if not ds_cfg.get("enabled", True):
@@ -974,24 +1841,92 @@ def main() -> None:
             "Periksa slug, local_dir, dan class_mapping pada datasets_config.yaml."
         )
 
+    # Catat distribusi RAW (Before) sebelum audit & balancing
+    raw_img_counts: Counter[str] = Counter()
+    for rec in all_samples:
+        for c in {b[0] for b in rec.boxes}:
+            raw_img_counts[c] += 1
+    raw_inst_counts = _count_instances_per_class(all_samples)
+
+    # 1. Audit anotasi & eliminasi full-frame bias (>92% area)
+    audited_samples, audit_stats = validate_and_audit_annotations(
+        all_samples,
+        max_box_area=args.max_box_area,
+    )
+
+    # 2. Batasi instance per kelas sebelum split
     global_max = int(config.get("global_max_images_per_class", default_max))
     if global_max > 0:
-        all_samples = _cap_samples_per_class(all_samples, max_per_class=global_max, seed=seed)
+        audited_samples = _cap_samples_by_instances(
+            audited_samples,
+            max_instances_per_class=global_max,
+            seed=seed,
+        )
 
-    # Susun daftar kelas gabungan terurut dan indeks ID global (0..N-1)
-    unique_classes = sorted({box[0] for rec in all_samples for box in rec.boxes})
+    unique_classes = sorted({box[0] for rec in audited_samples for box in rec.boxes})
     class_to_id = {name: idx for idx, name in enumerate(unique_classes)}
 
-    splits = stratified_split_samples(all_samples, split_ratio=split_ratio, seed=seed)
-    class_image_counts = write_merged_yolo_dataset(
+    # 3. Stratified split terlebih dahulu agar val & test bebas data leakage
+    splits = stratified_split_samples(audited_samples, split_ratio=split_ratio, seed=seed)
+
+    # 4. Penyeimbangan ketat khusus split train (sebelum low-light copy)
+    r_train = float(split_ratio.get("train", 0.70))
+    target_train = (
+        args.target_train_instances
+        if args.target_train_instances > 0
+        else max(30, int(round((global_max if global_max > 0 else default_max) * r_train)))
+    )
+    splits["train"], low_source_warnings = balance_train_split_instances(
+        splits["train"],
+        target_instances=target_train,
+        max_oversample_factor=args.max_oversample_factor,
+        seed=seed,
+    )
+
+    # 5. Tulis dataset + Low-Light Augmentation (train) + Hard Negatives (train & val)
+    split_instance_counts, split_summary_counts = write_merged_yolo_dataset(
         splits=splits,
         class_to_id=class_to_id,
         merged_dir=merged_dir,
         apply_preprocess=args.preprocess,
+        low_light_copies=max(0, args.low_light_copies),
+        bg_ratio=max(0.0, min(0.40, args.bg_ratio)),
+        backgrounds_dir=bg_dir,
+        seed=seed,
     )
-    _print_merged_summary(per_dataset_totals, unique_classes, class_image_counts, splits)
+
+    _print_balance_comparison_table(
+        class_names=unique_classes,
+        raw_img_counts=raw_img_counts,
+        raw_inst_counts=raw_inst_counts,
+        audit_stats=audit_stats,
+        split_instance_counts=split_instance_counts,
+        split_summary_counts=split_summary_counts,
+        low_source_warnings=low_source_warnings,
+    )
+
     generate_data_yaml(merged_dir, unique_classes, data_yaml_path)
-    save_dataset_visualizations(merged_dir, unique_classes, class_image_counts, viz_out_dir)
+    save_dataset_visualizations(
+        merged_dir=merged_dir,
+        class_names=unique_classes,
+        raw_instance_counts=raw_inst_counts,
+        split_instance_counts=split_instance_counts,
+        viz_out_dir=viz_out_dir,
+    )
+
+    report_payload = {
+        "per_dataset_totals": per_dataset_totals,
+        "audit_stats": audit_stats,
+        "split_summary_counts": split_summary_counts,
+        "target_train_instances_before_lowlight": target_train,
+        "low_light_copies_per_train_image": args.low_light_copies,
+        "bg_ratio_target": args.bg_ratio,
+        "low_source_warnings": low_source_warnings,
+    }
+    (viz_out_dir / "dataset_audit_report.json").write_text(
+        json.dumps(report_payload, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
 
 
 if __name__ == "__main__":

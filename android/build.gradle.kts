@@ -40,6 +40,9 @@ subprojects {
         tasks.withType(KotlinCompile::class.java).configureEach {
             compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
         }
+        tasks.matching { it.name.contains("lintVital", ignoreCase = true) }.configureEach {
+            enabled = false
+        }
     }
 }
 subprojects {

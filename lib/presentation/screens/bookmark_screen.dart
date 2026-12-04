@@ -193,7 +193,15 @@ class BookmarkScreen extends ConsumerWidget {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '${recipe.ingredients.length} bahan • ${recipe.steps.length} langkah',
+                                  [
+                                    'Cocok ${match.matchedCount}/${match.totalLabelCount}',
+                                    if (recipe.category.isNotEmpty)
+                                      RecipeMatcher.formatDisplayName(
+                                        recipe.category,
+                                      ),
+                                    if (recipe.loves > 0) '${recipe.loves} suka',
+                                    '${recipe.displayIngredients.length} bahan • ${recipe.steps.length} langkah',
+                                  ].join(' • '),
                                   style: const TextStyle(
                                     fontSize: 12,
                                     color: AppTheme.textSageGrey,

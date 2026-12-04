@@ -27,23 +27,47 @@ class RecipeDetailScreen extends StatefulWidget {
 }
 
 class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
-  late final Set<String> _checkedPreparationIds;
+  late final Set<String> _normalizedDetected;
+  late final Set<int> _checkedPreparationIndices;
   late bool _isBookmarked;
 
   @override
   void initState() {
     super.initState();
-    _checkedPreparationIds = Set<String>.from(
-      widget.recipe.ingredients.where(widget.detectedIngredients.contains),
-    );
+    _normalizedDetected = widget.detectedIngredients
+        .map(RecipeMatcher.normalizeLabel)
+        .where((l) => l.isNotEmpty)
+        .toSet();
+
+    _checkedPreparationIndices = <int>{};
+    final recipe = widget.recipe;
+    if (recipe.hasDetailedIngredients) {
+      for (var i = 0; i < recipe.rawIngredients.length; i++) {
+        final line = recipe.rawIngredients[i];
+        if (RecipeMatcher.isIngredientSectionHeader(line)) continue;
+        if (RecipeMatcher.rawIngredientMatchesAnyLabel(
+          line,
+          _normalizedDetected,
+        )) {
+          _checkedPreparationIndices.add(i);
+        }
+      }
+    } else {
+      for (var i = 0; i < recipe.matchedLabels.length; i++) {
+        if (_normalizedDetected.contains(recipe.matchedLabels[i])) {
+          _checkedPreparationIndices.add(i);
+        }
+      }
+    }
+
     _isBookmarked = widget.initialBookmarked;
   }
 
-  void _togglePrepChecklist(String ingredient) {
+  void _togglePrepChecklist(int index) {
     HapticFeedback.lightImpact();
     setState(() {
-      if (!_checkedPreparationIds.remove(ingredient)) {
-        _checkedPreparationIds.add(ingredient);
+      if (!_checkedPreparationIndices.remove(index)) {
+        _checkedPreparationIndices.add(index);
       }
     });
   }
@@ -61,14 +85,29 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final recipe = widget.recipe;
-    final matchedCount = recipe.ingredients
-        .where(widget.detectedIngredients.contains)
-        .length;
-    final totalCount = recipe.ingredients.length;
-    final matchPercentage = totalCount == 0
+    final availableLabels = recipe.matchedLabels
+        .where(_normalizedDetected.contains)
+        .toList(growable: false);
+    final additionalLabels = recipe.matchedLabels
+        .where((l) => !_normalizedDetected.contains(l))
+        .toList(growable: false);
+
+    final matchedCount = availableLabels.length;
+    final totalLabelCount = recipe.matchedLabels.length;
+    final matchPercentage = totalLabelCount == 0
         ? 0
-        : ((matchedCount / totalCount) * 100).round().clamp(0, 100);
-    final isReady = totalCount > 0 && matchedCount == totalCount;
+        : ((matchedCount / totalLabelCount) * 100).round().clamp(0, 100);
+    final isReady = totalLabelCount > 0 && matchedCount == totalLabelCount;
+
+    final hasDetailed = recipe.hasDetailedIngredients;
+    final rowCount = hasDetailed
+        ? recipe.rawIngredients.length
+        : recipe.matchedLabels.length;
+    final checkableCount = hasDetailed
+        ? recipe.rawIngredients
+            .where((line) => !RecipeMatcher.isIngredientSectionHeader(line))
+            .length
+        : recipe.matchedLabels.length;
 
     return Scaffold(
       backgroundColor: AppTheme.scaffoldMintWhite,
@@ -78,7 +117,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
             physics: const BouncingScrollPhysics(),
             slivers: [
               SliverAppBar(
-                expandedHeight: 170,
+                expandedHeight: 176,
                 pinned: true,
                 backgroundColor: AppTheme.forestEmerald,
                 surfaceTintColor: Colors.transparent,
@@ -145,7 +184,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                               child: Text(
                                 isReady
                                     ? 'Siap Masak ($matchPercentage%)'
-                                    : '$matchPercentage% Bahan Cocok ($matchedCount/$totalCount)',
+                                    : 'Cocok $matchedCount/$totalLabelCount bahan ($matchPercentage%)',
                                 style: const TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w800,
@@ -159,7 +198,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 22,
+                                fontSize: 21,
                                 fontWeight: FontWeight.w800,
                                 color: Colors.white,
                                 letterSpacing: -0.4,
@@ -179,14 +218,29 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Summary chips
+                      // Summary pills
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
+                          if (recipe.category.isNotEmpty)
+                            _InfoPill(
+                              icon: Icons.restaurant_menu_rounded,
+                              label: RecipeMatcher.formatDisplayName(
+                                recipe.category,
+                              ),
+                            ),
+                          if (recipe.loves > 0)
+                            _InfoPill(
+                              icon: Icons.favorite_rounded,
+                              iconColor: const Color(0xFFE11D48),
+                              label: '${recipe.loves} Suka',
+                            ),
                           _InfoPill(
                             icon: Icons.eco_rounded,
-                            label: '$totalCount Bahan Utama',
+                            label: hasDetailed
+                                ? '$checkableCount Bahan Lengkap'
+                                : '$checkableCount Bahan Utama',
                           ),
                           _InfoPill(
                             icon: Icons.format_list_numbered_rounded,
@@ -194,15 +248,26 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                           ),
                         ],
                       ),
+
+                      if (recipe.matchedLabels.isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        _ScanSummaryCard(
+                          availableLabels: availableLabels,
+                          additionalLabels: additionalLabels,
+                        ),
+                      ],
+
                       const SizedBox(height: 22),
 
                       // Ingredient checklist header
                       Row(
                         children: [
-                          const Expanded(
+                          Expanded(
                             child: Text(
-                              'Daftar Bahan',
-                              style: TextStyle(
+                              hasDetailed
+                                  ? 'Bahan Lengkap & Takaran'
+                                  : 'Daftar Bahan',
+                              style: const TextStyle(
                                 fontSize: 17,
                                 fontWeight: FontWeight.w800,
                                 color: AppTheme.textForestCharcoal,
@@ -210,7 +275,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                             ),
                           ),
                           Text(
-                            '${_checkedPreparationIds.length}/$totalCount siap',
+                            '${_checkedPreparationIndices.length}/$checkableCount siap',
                             style: const TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
@@ -230,29 +295,79 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                           boxShadow: AppTheme.softShadow(context),
                         ),
                         child: Column(
-                          children: List<Widget>.generate(totalCount, (index) {
-                            final ingredient = recipe.ingredients[index];
-                            final isDetected = widget.detectedIngredients
-                                .contains(ingredient);
-                            final isChecked = _checkedPreparationIds.contains(
-                              ingredient,
-                            );
+                          children: List<Widget>.generate(rowCount, (index) {
+                            final isFirst = index == 0;
+                            final isLast = index == rowCount - 1;
+                            final line = hasDetailed
+                                ? recipe.rawIngredients[index]
+                                : RecipeMatcher.formatDisplayName(
+                                    recipe.matchedLabels[index],
+                                  );
+
+                            if (hasDetailed &&
+                                RecipeMatcher.isIngredientSectionHeader(line)) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (!isFirst)
+                                    const Divider(
+                                      height: 1,
+                                      color: AppTheme.borderNeutral,
+                                    ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 9,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.softMintTint,
+                                      borderRadius: BorderRadius.vertical(
+                                        top: isFirst
+                                            ? const Radius.circular(18)
+                                            : Radius.zero,
+                                        bottom: isLast
+                                            ? const Radius.circular(18)
+                                            : Radius.zero,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      line,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppTheme.forestEmerald,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }
+
+                            final isDetected = hasDetailed
+                                ? RecipeMatcher.rawIngredientMatchesAnyLabel(
+                                    line,
+                                    _normalizedDetected,
+                                  )
+                                : _normalizedDetected.contains(
+                                    recipe.matchedLabels[index],
+                                  );
+                            final isChecked =
+                                _checkedPreparationIndices.contains(index);
 
                             return Column(
                               children: [
-                                if (index > 0)
+                                if (!isFirst)
                                   const Divider(
                                     height: 1,
                                     color: AppTheme.borderNeutral,
                                   ),
                                 InkWell(
-                                  onTap: () =>
-                                      _togglePrepChecklist(ingredient),
+                                  onTap: () => _togglePrepChecklist(index),
                                   borderRadius: BorderRadius.vertical(
-                                    top: index == 0
+                                    top: isFirst
                                         ? const Radius.circular(18)
                                         : Radius.zero,
-                                    bottom: index == totalCount - 1
+                                    bottom: isLast
                                         ? const Radius.circular(18)
                                         : Radius.zero,
                                   ),
@@ -267,10 +382,10 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                                               .withValues(alpha: 0.45)
                                           : Colors.transparent,
                                       borderRadius: BorderRadius.vertical(
-                                        top: index == 0
+                                        top: isFirst
                                             ? const Radius.circular(18)
                                             : Radius.zero,
-                                        bottom: index == totalCount - 1
+                                        bottom: isLast
                                             ? const Radius.circular(18)
                                             : Radius.zero,
                                       ),
@@ -307,12 +422,10 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                                         const SizedBox(width: 12),
                                         Expanded(
                                           child: Text(
-                                            RecipeMatcher.formatDisplayName(
-                                              ingredient,
-                                            ),
+                                            line,
                                             style: TextStyle(
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.w700,
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
                                               color: isChecked
                                                   ? AppTheme.textSageGrey
                                                   : AppTheme.textForestCharcoal,
@@ -322,36 +435,39 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                                             ),
                                           ),
                                         ),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: isDetected
-                                                ? AppTheme.sageMint
-                                                : const Color(0xFFFEF3C7),
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            border: Border.all(
+                                        if (isDetected || !hasDetailed) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 4,
+                                            ),
+                                            decoration: BoxDecoration(
                                               color: isDetected
-                                                  ? AppTheme.mintLeaf
-                                                  : const Color(0xFFFCD34D),
+                                                  ? AppTheme.sageMint
+                                                  : const Color(0xFFFEF3C7),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: isDetected
+                                                    ? AppTheme.mintLeaf
+                                                    : const Color(0xFFFCD34D),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              isDetected
+                                                  ? 'Tersedia'
+                                                  : 'Belum Terdeteksi',
+                                              style: TextStyle(
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: isDetected
+                                                    ? AppTheme.forestEmerald
+                                                    : const Color(0xFFB45309),
+                                              ),
                                             ),
                                           ),
-                                          child: Text(
-                                            isDetected
-                                                ? 'Terdeteksi'
-                                                : 'Belum Terdeteksi',
-                                            style: TextStyle(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: isDetected
-                                                  ? AppTheme.forestEmerald
-                                                  : const Color(0xFFB45309),
-                                            ),
-                                          ),
-                                        ),
+                                        ],
                                       ],
                                     ),
                                   ),
@@ -490,14 +606,131 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
   }
 }
 
+class _ScanSummaryCard extends StatelessWidget {
+  const _ScanSummaryCard({
+    required this.availableLabels,
+    required this.additionalLabels,
+  });
+
+  final List<String> availableLabels;
+  final List<String> additionalLabels;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppTheme.pureWhite,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppTheme.borderMint),
+        boxShadow: AppTheme.softShadow(context),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Ringkasan Bahan Scan',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.textForestCharcoal,
+            ),
+          ),
+          if (availableLabels.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Bahan Tersedia (${availableLabels.length})',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.forestEmerald,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: availableLabels
+                  .map(
+                    (label) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.sageMint,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: AppTheme.mintLeaf),
+                      ),
+                      child: Text(
+                        '✓ ${RecipeMatcher.formatDisplayName(label)}',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.forestEmerald,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(growable: false),
+            ),
+          ],
+          if (additionalLabels.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Bahan Tambahan Lain (${additionalLabels.length})',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.textSageGrey,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: additionalLabels
+                  .map(
+                    (label) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.almostPill.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: AppTheme.almostBorder),
+                      ),
+                      child: Text(
+                        '+ ${RecipeMatcher.formatDisplayName(label)}',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.almostText,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(growable: false),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _InfoPill extends StatelessWidget {
   const _InfoPill({
     required this.icon,
     required this.label,
+    this.iconColor = AppTheme.forestEmerald,
   });
 
   final IconData icon;
   final String label;
+  final Color iconColor;
 
   @override
   Widget build(BuildContext context) {
@@ -511,7 +744,7 @@ class _InfoPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: AppTheme.forestEmerald),
+          Icon(icon, size: 14, color: iconColor),
           const SizedBox(width: 6),
           Text(
             label,

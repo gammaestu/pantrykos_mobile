@@ -34,10 +34,11 @@ class CookingModeSheet extends StatefulWidget {
       growable: false,
     );
 
+    final displayItems = template.displayIngredients;
     final model = RecipeModel(
       id: template.id,
       title: template.name,
-      subtitle: '${template.ingredients.length} Bahan • ${template.steps.length} Langkah',
+      subtitle: '${displayItems.length} Bahan • ${template.steps.length} Langkah',
       description: 'Panduan memasak ${template.name}.',
       imageUrl: '',
       primaryAccent: AppTheme.forestEmerald,
@@ -49,12 +50,14 @@ class CookingModeSheet extends StatefulWidget {
       difficulty: 'Mudah',
       servings: '1-2 Porsi',
       kosHackTip: 'Ikuti urutan langkah agar rasa masakan lebih maksimal.',
-      ingredients: template.ingredients
+      ingredients: displayItems
+          .asMap()
+          .entries
           .map(
-            (id) => RecipeIngredientItem(
-              ingredientId: id,
-              displayName: RecipeMatcher.formatDisplayName(id),
-              measure: 'Secukupnya',
+            (entry) => RecipeIngredientItem(
+              ingredientId: 'ing_${entry.key}',
+              displayName: entry.value,
+              measure: template.hasDetailedIngredients ? '' : 'Secukupnya',
             ),
           )
           .toList(growable: false),

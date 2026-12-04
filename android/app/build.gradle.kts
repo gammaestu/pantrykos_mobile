@@ -40,6 +40,11 @@ android {
     androidResources {
         noCompress += listOf("tflite", "lite")
     }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 kotlin {

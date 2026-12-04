@@ -28,7 +28,7 @@ final pantryRepositoryProvider = Provider<PantryRepository>((ref) {
 
 /// Real-time recipe matcher loading `assets/data/recipes.json`.
 final recipeMatcherProvider = Provider<RecipeMatcher>((ref) {
-  return const RecipeMatcher();
+  return RecipeMatcher();
 });
 
 /// Local TFLite ingredient detector reading `assets/ml/best.tflite` & `labels.txt`.

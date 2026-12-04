@@ -1,110 +1,278 @@
 {
-  "weights": "D:\\smester 7\\pemrograman mobile 2\\tubes\\pantrykos_mobile\\cv_pipeline\\runs\\detect\\pantrykos_yolo11n\\weights\\best.pt",
+  "weights": "runs\\detect\\pantrykos_yolo11n\\weights\\best.pt",
   "overall_metrics": {
-    "precision": 0.8261,
-    "recall": 0.8321,
-    "f1_score": 0.8291,
-    "map50": 0.8062,
-    "map50_95": 0.5897
+    "precision": 0.6938,
+    "recall": 0.6563,
+    "f1_score": 0.6745,
+    "map50": 0.5924,
+    "map50_95": 0.4116
   },
   "fps_benchmark": {
-    "num_test_images": 195,
-    "avg_yolo_fps": 40.62,
-    "avg_yolo_ms": 24.62,
-    "avg_hybrid_fps": 18.02,
-    "avg_hybrid_ms": 55.5
+    "num_test_images": 379,
+    "avg_yolo_fps": 33.99,
+    "avg_yolo_ms": 29.42,
+    "avg_hybrid_fps": 10.45,
+    "avg_hybrid_ms": 95.68
   },
   "per_class_metrics": [
     {
       "class_id": 0,
-      "class_name": "bawang_merah",
-      "precision": 0.752,
-      "recall": 0.7333,
-      "map50": 0.7129
+      "class_name": "bawang_bombai",
+      "precision": 0.5882,
+      "recall": 0.6667,
+      "map50": 0.5413
     },
     {
       "class_id": 1,
-      "class_name": "bawang_putih",
-      "precision": 0.7059,
+      "class_name": "bawang_merah",
+      "precision": 0.8571,
       "recall": 0.8,
-      "map50": 0.7549
+      "map50": 0.7668
     },
     {
       "class_id": 2,
-      "class_name": "cengkeh",
-      "precision": 0.75,
-      "recall": 0.8,
-      "map50": 0.703
+      "class_name": "bawang_putih",
+      "precision": 0.7692,
+      "recall": 0.6667,
+      "map50": 0.6056
     },
     {
       "class_id": 3,
-      "class_name": "daun_jeruk",
-      "precision": 0.9375,
-      "recall": 1.0,
-      "map50": 0.9957
+      "class_name": "bayam",
+      "precision": 0.8,
+      "recall": 0.8,
+      "map50": 0.802
     },
     {
       "class_id": 4,
-      "class_name": "daun_salam",
-      "precision": 0.7972,
-      "recall": 0.787,
-      "map50": 0.8373
+      "class_name": "cabai",
+      "precision": 0.8,
+      "recall": 0.8571,
+      "map50": 0.8408
     },
     {
       "class_id": 5,
-      "class_name": "jahe",
-      "precision": 0.8483,
-      "recall": 0.7464,
-      "map50": 0.7698
+      "class_name": "cengkeh",
+      "precision": 0.6154,
+      "recall": 0.5333,
+      "map50": 0.4838
     },
     {
       "class_id": 6,
-      "class_name": "kapulaga",
-      "precision": 1.0,
-      "recall": 1.0,
-      "map50": 1.0
+      "class_name": "daun_jeruk",
+      "precision": 0.6842,
+      "recall": 0.8667,
+      "map50": 0.838
     },
     {
       "class_id": 7,
-      "class_name": "kayu_manis",
-      "precision": 0.9333,
+      "class_name": "daun_salam",
+      "precision": 0.7778,
       "recall": 0.9333,
-      "map50": 0.9043
+      "map50": 0.7998
     },
     {
       "class_id": 8,
-      "class_name": "kemiri",
-      "precision": 0.7177,
-      "recall": 0.8,
-      "map50": 0.7739
+      "class_name": "jagung",
+      "precision": 0.9091,
+      "recall": 0.7143,
+      "map50": 0.7003
     },
     {
       "class_id": 9,
-      "class_name": "kencur",
-      "precision": 0.6307,
-      "recall": 0.6838,
-      "map50": 0.6323
+      "class_name": "jahe",
+      "precision": 0.45,
+      "recall": 0.6,
+      "map50": 0.4638
     },
     {
       "class_id": 10,
-      "class_name": "kunyit",
-      "precision": 1.0,
-      "recall": 0.7333,
-      "map50": 0.7327
+      "class_name": "kacang_polong",
+      "precision": 0.8889,
+      "recall": 0.7273,
+      "map50": 0.6832
     },
     {
       "class_id": 11,
-      "class_name": "lengkuas",
-      "precision": 0.8792,
-      "recall": 0.9333,
-      "map50": 0.9043
+      "class_name": "kapulaga",
+      "precision": 0.8182,
+      "recall": 0.6,
+      "map50": 0.5901
     },
     {
       "class_id": 12,
-      "class_name": "serai",
-      "precision": 0.7875,
+      "class_name": "kayu_manis",
+      "precision": 0.8125,
       "recall": 0.8667,
-      "map50": 0.7597
+      "map50": 0.7883
+    },
+    {
+      "class_id": 13,
+      "class_name": "kembang_kol",
+      "precision": 0.5294,
+      "recall": 0.6,
+      "map50": 0.5007
+    },
+    {
+      "class_id": 14,
+      "class_name": "kemiri",
+      "precision": 0.5385,
+      "recall": 0.4667,
+      "map50": 0.3408
+    },
+    {
+      "class_id": 15,
+      "class_name": "kencur",
+      "precision": 0.9,
+      "recall": 0.6,
+      "map50": 0.5772
+    },
+    {
+      "class_id": 16,
+      "class_name": "kentang",
+      "precision": 0.9412,
+      "recall": 0.8889,
+      "map50": 0.8783
+    },
+    {
+      "class_id": 17,
+      "class_name": "ketumbar",
+      "precision": 0.6923,
+      "recall": 0.6429,
+      "map50": 0.6085
+    },
+    {
+      "class_id": 18,
+      "class_name": "kornet_kaleng",
+      "precision": 1.0,
+      "recall": 0.5,
+      "map50": 0.505
+    },
+    {
+      "class_id": 19,
+      "class_name": "kubis",
+      "precision": 0.6364,
+      "recall": 0.4667,
+      "map50": 0.3871
+    },
+    {
+      "class_id": 20,
+      "class_name": "kunyit",
+      "precision": 0.6471,
+      "recall": 0.7333,
+      "map50": 0.6562
+    },
+    {
+      "class_id": 21,
+      "class_name": "labu",
+      "precision": 0.6429,
+      "recall": 0.5806,
+      "map50": 0.5454
+    },
+    {
+      "class_id": 22,
+      "class_name": "labu_air",
+      "precision": 0.4,
+      "recall": 0.8889,
+      "map50": 0.7215
+    },
+    {
+      "class_id": 23,
+      "class_name": "lada",
+      "precision": 0.625,
+      "recall": 0.7143,
+      "map50": 0.6531
+    },
+    {
+      "class_id": 24,
+      "class_name": "lengkuas",
+      "precision": 0.9,
+      "recall": 0.6,
+      "map50": 0.5644
+    },
+    {
+      "class_id": 25,
+      "class_name": "mie_instan",
+      "precision": 0.7647,
+      "recall": 0.8667,
+      "map50": 0.8472
+    },
+    {
+      "class_id": 26,
+      "class_name": "paprika",
+      "precision": 0.5,
+      "recall": 0.4444,
+      "map50": 0.3923
+    },
+    {
+      "class_id": 27,
+      "class_name": "pare",
+      "precision": 0.5,
+      "recall": 0.2,
+      "map50": 0.2079
+    },
+    {
+      "class_id": 28,
+      "class_name": "saus_sambal",
+      "precision": 0.4,
+      "recall": 0.4,
+      "map50": 0.203
+    },
+    {
+      "class_id": 29,
+      "class_name": "serai",
+      "precision": 0.5714,
+      "recall": 0.5333,
+      "map50": 0.4545
+    },
+    {
+      "class_id": 30,
+      "class_name": "sosis",
+      "precision": 1.0,
+      "recall": 0.5,
+      "map50": 0.505
+    },
+    {
+      "class_id": 31,
+      "class_name": "telur",
+      "precision": 0.5,
+      "recall": 0.5556,
+      "map50": 0.3911
+    },
+    {
+      "class_id": 32,
+      "class_name": "tempe",
+      "precision": 0.8,
+      "recall": 0.8,
+      "map50": 0.802
+    },
+    {
+      "class_id": 33,
+      "class_name": "terong",
+      "precision": 0.5385,
+      "recall": 0.7,
+      "map50": 0.6062
+    },
+    {
+      "class_id": 34,
+      "class_name": "timun",
+      "precision": 0.75,
+      "recall": 0.5294,
+      "map50": 0.4856
+    },
+    {
+      "class_id": 35,
+      "class_name": "tomat",
+      "precision": 0.7692,
+      "recall": 0.5882,
+      "map50": 0.5455
+    },
+    {
+      "class_id": 36,
+      "class_name": "wortel",
+      "precision": 0.3542,
+      "recall": 0.85,
+      "map50": 0.636
     }
   ]
 }

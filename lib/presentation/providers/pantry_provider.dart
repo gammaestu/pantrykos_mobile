@@ -12,6 +12,11 @@ class PantryState {
   final List<RecipeTemplate> recipes;
   final List<DetectedClass> liveDetections;
   final List<RecipeMatch> matchedRecipes;
+  final int totalMatchedCount;
+  final String searchQuery;
+  final String? selectedCategory;
+  final bool readyToCookOnly;
+  final List<String> availableCategories;
   final Set<String> bookmarkedIds;
 
   const PantryState({
@@ -20,11 +25,23 @@ class PantryState {
     this.recipes = const <RecipeTemplate>[],
     this.liveDetections = const <DetectedClass>[],
     this.matchedRecipes = const <RecipeMatch>[],
+    this.totalMatchedCount = 0,
+    this.searchQuery = '',
+    this.selectedCategory,
+    this.readyToCookOnly = false,
+    this.availableCategories = const <String>[],
     this.bookmarkedIds = const <String>{},
   });
 
-  Set<String> get detectedLabels =>
-      liveDetections.map((d) => d.label).toSet();
+  Set<String> get detectedLabels => liveDetections
+      .map((d) => RecipeMatcher.normalizeLabel(d.label))
+      .where((l) => l.isNotEmpty)
+      .toSet();
+
+  bool get hasActiveFilters =>
+      searchQuery.trim().isNotEmpty ||
+      (selectedCategory != null && selectedCategory!.isNotEmpty) ||
+      readyToCookOnly;
 
   PantryState copyWith({
     bool? isLoading,
@@ -33,6 +50,12 @@ class PantryState {
     List<RecipeTemplate>? recipes,
     List<DetectedClass>? liveDetections,
     List<RecipeMatch>? matchedRecipes,
+    int? totalMatchedCount,
+    String? searchQuery,
+    String? selectedCategory,
+    bool clearCategory = false,
+    bool? readyToCookOnly,
+    List<String>? availableCategories,
     Set<String>? bookmarkedIds,
   }) {
     return PantryState(
@@ -41,6 +64,13 @@ class PantryState {
       recipes: recipes ?? this.recipes,
       liveDetections: liveDetections ?? this.liveDetections,
       matchedRecipes: matchedRecipes ?? this.matchedRecipes,
+      totalMatchedCount: totalMatchedCount ?? this.totalMatchedCount,
+      searchQuery: searchQuery ?? this.searchQuery,
+      selectedCategory: clearCategory
+          ? null
+          : (selectedCategory ?? this.selectedCategory),
+      readyToCookOnly: readyToCookOnly ?? this.readyToCookOnly,
+      availableCategories: availableCategories ?? this.availableCategories,
       bookmarkedIds: bookmarkedIds ?? this.bookmarkedIds,
     );
   }
@@ -49,10 +79,31 @@ class PantryState {
 /// Reactive state manager connecting real-time TFLite detections with
 /// [RecipeMatcher] and local bookmark storage.
 class PantryNotifier extends Notifier<PantryState> {
+  static const int defaultRecommendationLimit = 30;
+
   @override
   PantryState build() {
     Future.microtask(_initialize);
     return const PantryState(isLoading: true);
+  }
+
+  RecipeQueryResult _computeQuery({
+    required Set<String> detectedLabels,
+    required String searchQuery,
+    required String? category,
+    required bool readyToCookOnly,
+  }) {
+    final matcher = ref.read(recipeMatcherProvider);
+    final recipesArg = matcher.isInitialized ? null : state.recipes;
+    return matcher.queryRecipes(
+      recipes: recipesArg,
+      detectedIngredients: detectedLabels,
+      onlyWithMatches: detectedLabels.isNotEmpty,
+      searchQuery: searchQuery,
+      category: category,
+      readyToCookOnly: readyToCookOnly,
+      limit: defaultRecommendationLimit,
+    );
   }
 
   Future<void> _initialize() async {
@@ -65,16 +116,21 @@ class PantryNotifier extends Notifier<PantryState> {
 
       if (!ref.mounted) return;
 
-      final matches = matcher.matchRecipes(
-        recipes: recipes,
-        detectedIngredients: const <String>[],
+      final currentLabels = state.detectedLabels;
+      final queryResult = _computeQuery(
+        detectedLabels: currentLabels,
+        searchQuery: state.searchQuery,
+        category: state.selectedCategory,
+        readyToCookOnly: state.readyToCookOnly,
       );
 
       state = state.copyWith(
         isLoading: false,
         clearError: true,
         recipes: recipes,
-        matchedRecipes: matches,
+        matchedRecipes: queryResult.matches,
+        totalMatchedCount: queryResult.totalMatchedCount,
+        availableCategories: matcher.categories,
         bookmarkedIds: Set<String>.unmodifiable(bookmarks.toSet()),
       );
     } catch (e) {
@@ -86,19 +142,113 @@ class PantryNotifier extends Notifier<PantryState> {
     }
   }
 
-  /// Updates live TFLite detections and recalculates ranked recipe matches.
+  /// Updates live TFLite detections and recalculates ranked recipe matches
+  /// only when the set of detected ingredient labels actually changes.
   void updateLiveDetections(List<DetectedClass> detections) {
-    if (listEquals(state.liveDetections, detections)) return;
+    final nextLabels = detections
+        .map((d) => RecipeMatcher.normalizeLabel(d.label))
+        .where((l) => l.isNotEmpty)
+        .toSet();
+    final labelsChanged = !setEquals(state.detectedLabels, nextLabels);
 
-    final matcher = ref.read(recipeMatcherProvider);
-    final matches = matcher.matchRecipes(
-      recipes: state.recipes,
-      detectedIngredients: detections.map((d) => d.label),
-    );
+    if (!labelsChanged &&
+        listEquals(state.liveDetections, detections) &&
+        state.matchedRecipes.isNotEmpty) {
+      return;
+    }
+
+    final shouldRecompute =
+        labelsChanged ||
+        (state.matchedRecipes.isEmpty &&
+            state.recipes.isNotEmpty &&
+            !state.hasActiveFilters);
+
+    final queryResult = shouldRecompute
+        ? _computeQuery(
+            detectedLabels: nextLabels,
+            searchQuery: state.searchQuery,
+            category: state.selectedCategory,
+            readyToCookOnly: state.readyToCookOnly,
+          )
+        : null;
 
     state = state.copyWith(
       liveDetections: List<DetectedClass>.unmodifiable(detections),
-      matchedRecipes: matches,
+      matchedRecipes: queryResult?.matches,
+      totalMatchedCount: queryResult?.totalMatchedCount,
+    );
+  }
+
+  /// Filters live recommendations by search text (recipe name or ingredient).
+  void setSearchQuery(String query) {
+    if (state.searchQuery == query) return;
+    final queryResult = _computeQuery(
+      detectedLabels: state.detectedLabels,
+      searchQuery: query,
+      category: state.selectedCategory,
+      readyToCookOnly: state.readyToCookOnly,
+    );
+    state = state.copyWith(
+      searchQuery: query,
+      matchedRecipes: queryResult.matches,
+      totalMatchedCount: queryResult.totalMatchedCount,
+    );
+  }
+
+  /// Filters live recommendations by dataset category (`ayam`, `telur`, etc.).
+  void setCategoryFilter(String? category) {
+    final normalized = (category == null ||
+            category.trim().isEmpty ||
+            category.trim().toLowerCase() == 'semua')
+        ? null
+        : category.trim().toLowerCase();
+    if (state.selectedCategory == normalized) return;
+
+    final queryResult = _computeQuery(
+      detectedLabels: state.detectedLabels,
+      searchQuery: state.searchQuery,
+      category: normalized,
+      readyToCookOnly: state.readyToCookOnly,
+    );
+    state = state.copyWith(
+      selectedCategory: normalized,
+      clearCategory: normalized == null,
+      matchedRecipes: queryResult.matches,
+      totalMatchedCount: queryResult.totalMatchedCount,
+    );
+  }
+
+  /// Toggles filtering down to recipes where 100% of `matchedLabels` are ready.
+  void toggleReadyToCookOnly() {
+    final next = !state.readyToCookOnly;
+    final queryResult = _computeQuery(
+      detectedLabels: state.detectedLabels,
+      searchQuery: state.searchQuery,
+      category: state.selectedCategory,
+      readyToCookOnly: next,
+    );
+    state = state.copyWith(
+      readyToCookOnly: next,
+      matchedRecipes: queryResult.matches,
+      totalMatchedCount: queryResult.totalMatchedCount,
+    );
+  }
+
+  /// Resets search query, category chip, and ready-to-cook toggle.
+  void clearFilters() {
+    if (!state.hasActiveFilters) return;
+    final queryResult = _computeQuery(
+      detectedLabels: state.detectedLabels,
+      searchQuery: '',
+      category: null,
+      readyToCookOnly: false,
+    );
+    state = state.copyWith(
+      searchQuery: '',
+      clearCategory: true,
+      readyToCookOnly: false,
+      matchedRecipes: queryResult.matches,
+      totalMatchedCount: queryResult.totalMatchedCount,
     );
   }
 
