@@ -1,277 +1,280 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../core/config/api_config.dart';
-import '../../data/datasources/pantry_local_datasource.dart';
-import '../../domain/entities/ingredient.dart';
-import '../../domain/entities/recipe.dart';
-import '../../domain/entities/recipe_match_result.dart';
+
+import '../../services/recipe_matcher.dart';
+import '../../services/tflite_detector_service.dart';
 import 'repository_providers.dart';
 
-/// Immutable UI-facing application state for PantryKos.
+/// Immutable UI-facing state for PantryKos live scan & recipe matching.
 class PantryState {
   final bool isLoading;
   final String? errorMessage;
-  final List<Ingredient> masterIngredients;
-  final List<Recipe> recipes;
-  final Set<String> activeIngredientIds;
-  final String selectedToolFilter;
+  final List<RecipeTemplate> recipes;
+  final List<DetectedClass> liveDetections;
+  final List<RecipeMatch> matchedRecipes;
+  final int totalMatchedCount;
   final String searchQuery;
+  final String? selectedCategory;
+  final bool readyToCookOnly;
+  final List<String> availableCategories;
   final Set<String> bookmarkedIds;
-  final List<RecipeMatchResult> matchedRecipes;
-  final String remoteJsonUrl;
-  final String laravelBaseUrl;
-  final bool useLiveLaravelAi;
-  final String geminiApiKey;
-  final String geminiModel;
-  final bool useOfflineSimulation;
 
   const PantryState({
     this.isLoading = false,
     this.errorMessage,
-    this.masterIngredients = const <Ingredient>[],
-    this.recipes = const <Recipe>[],
-    this.activeIngredientIds = const <String>{},
-    this.selectedToolFilter = 'Semua Alat',
+    this.recipes = const <RecipeTemplate>[],
+    this.liveDetections = const <DetectedClass>[],
+    this.matchedRecipes = const <RecipeMatch>[],
+    this.totalMatchedCount = 0,
     this.searchQuery = '',
+    this.selectedCategory,
+    this.readyToCookOnly = false,
+    this.availableCategories = const <String>[],
     this.bookmarkedIds = const <String>{},
-    this.matchedRecipes = const <RecipeMatchResult>[],
-    this.remoteJsonUrl = ApiConfig.defaultRemoteJsonUrl,
-    this.laravelBaseUrl = ApiConfig.defaultLaravelBaseUrl,
-    this.useLiveLaravelAi = true,
-    this.geminiApiKey = '',
-    this.geminiModel = ApiConfig.defaultGeminiModel,
-    this.useOfflineSimulation = false,
   });
+
+  Set<String> get detectedLabels => liveDetections
+      .map((d) => RecipeMatcher.normalizeLabel(d.label))
+      .where((l) => l.isNotEmpty)
+      .toSet();
+
+  bool get hasActiveFilters =>
+      searchQuery.trim().isNotEmpty ||
+      (selectedCategory != null && selectedCategory!.isNotEmpty) ||
+      readyToCookOnly;
 
   PantryState copyWith({
     bool? isLoading,
     String? errorMessage,
     bool clearError = false,
-    List<Ingredient>? masterIngredients,
-    List<Recipe>? recipes,
-    Set<String>? activeIngredientIds,
-    String? selectedToolFilter,
+    List<RecipeTemplate>? recipes,
+    List<DetectedClass>? liveDetections,
+    List<RecipeMatch>? matchedRecipes,
+    int? totalMatchedCount,
     String? searchQuery,
+    String? selectedCategory,
+    bool clearCategory = false,
+    bool? readyToCookOnly,
+    List<String>? availableCategories,
     Set<String>? bookmarkedIds,
-    List<RecipeMatchResult>? matchedRecipes,
-    String? remoteJsonUrl,
-    String? laravelBaseUrl,
-    bool? useLiveLaravelAi,
-    String? geminiApiKey,
-    String? geminiModel,
-    bool? useOfflineSimulation,
   }) {
     return PantryState(
       isLoading: isLoading ?? this.isLoading,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
-      masterIngredients: masterIngredients ?? this.masterIngredients,
       recipes: recipes ?? this.recipes,
-      activeIngredientIds: activeIngredientIds ?? this.activeIngredientIds,
-      selectedToolFilter: selectedToolFilter ?? this.selectedToolFilter,
-      searchQuery: searchQuery ?? this.searchQuery,
-      bookmarkedIds: bookmarkedIds ?? this.bookmarkedIds,
+      liveDetections: liveDetections ?? this.liveDetections,
       matchedRecipes: matchedRecipes ?? this.matchedRecipes,
-      remoteJsonUrl: remoteJsonUrl ?? this.remoteJsonUrl,
-      laravelBaseUrl: laravelBaseUrl ?? this.laravelBaseUrl,
-      useLiveLaravelAi: useLiveLaravelAi ?? this.useLiveLaravelAi,
-      geminiApiKey: geminiApiKey ?? this.geminiApiKey,
-      geminiModel: geminiModel ?? this.geminiModel,
-      useOfflineSimulation:
-          useOfflineSimulation ?? this.useOfflineSimulation,
+      totalMatchedCount: totalMatchedCount ?? this.totalMatchedCount,
+      searchQuery: searchQuery ?? this.searchQuery,
+      selectedCategory: clearCategory
+          ? null
+          : (selectedCategory ?? this.selectedCategory),
+      readyToCookOnly: readyToCookOnly ?? this.readyToCookOnly,
+      availableCategories: availableCategories ?? this.availableCategories,
+      bookmarkedIds: bookmarkedIds ?? this.bookmarkedIds,
     );
   }
 }
 
-/// Reactive state manager connecting the pure domain [RecipeMatchingEngine]
-/// and hybrid offline-first [PantryRepository] to all presentation screens.
+/// Reactive state manager connecting real-time TFLite detections with
+/// [RecipeMatcher] and local bookmark storage.
 class PantryNotifier extends Notifier<PantryState> {
-  static const List<String> _starterPantryIds = <String>[
-    'nasi_putih',
-    'telur',
-    'bawang_putih',
-    'kecap_manis',
-    'mie_instan',
-  ];
-  static const String _starterBookmarkId = 'nasgor_mawut_rice_cooker';
-  static const String geminiApiKeyPrefKey = 'gemini_api_key';
-  static const String geminiModelPrefKey = 'gemini_model';
-  static const String offlineSimulationPrefKey = 'ai_offline_simulation';
-  static const String remoteJsonUrlPrefKey = 'remote_json_url';
-  static const String laravelBaseUrlPrefKey = 'laravel_base_url';
+  static const int defaultRecommendationLimit = 30;
 
   @override
   PantryState build() {
-    final config = ref.read(apiConfigProvider);
     Future.microtask(_initialize);
-    return PantryState(
-      isLoading: true,
-      remoteJsonUrl: config.remoteJsonUrl,
-      laravelBaseUrl: config.laravelBaseUrl,
-      geminiModel: config.geminiModel,
+    return const PantryState(isLoading: true);
+  }
+
+  RecipeQueryResult _computeQuery({
+    required Set<String> detectedLabels,
+    required String searchQuery,
+    required String? category,
+    required bool readyToCookOnly,
+  }) {
+    final matcher = ref.read(recipeMatcherProvider);
+    final recipesArg = matcher.isInitialized ? null : state.recipes;
+    return matcher.queryRecipes(
+      recipes: recipesArg,
+      detectedIngredients: detectedLabels,
+      onlyWithMatches: detectedLabels.isNotEmpty,
+      searchQuery: searchQuery,
+      category: category,
+      readyToCookOnly: readyToCookOnly,
+      limit: defaultRecommendationLimit,
     );
   }
 
   Future<void> _initialize() async {
     try {
+      final matcher = ref.read(recipeMatcherProvider);
       final repo = ref.read(pantryRepositoryProvider);
-      final prefs = await ref.read(sharedPreferencesProvider);
 
-      // Seed friendly starter fridge & bookmark only on first launch ever.
-      if (!prefs.containsKey(PantryLocalDataSourceImpl.userPantryKey)) {
-        await repo.saveUserPantryIds(_starterPantryIds);
-      }
-      if (!prefs.containsKey(PantryLocalDataSourceImpl.bookmarkedRecipesKey)) {
-        await repo.toggleBookmark(_starterBookmarkId);
-      }
-
-      final ingredients = await repo.getMasterIngredients();
-      final recipes = await repo.getRecipes();
-      final pantryIds = await repo.getUserPantryIds();
+      final recipes = await matcher.loadRecipesFromAsset();
       final bookmarks = await repo.getBookmarkedIds();
-
-      final savedGeminiKey = (prefs.getString(geminiApiKeyPrefKey) ?? '')
-          .replaceAll(RegExp(r'\s+'), '');
-      final rawSavedModel = prefs.getString(geminiModelPrefKey);
-      final normalizedGeminiModel = ApiConfig.normalizeGeminiModel(
-        rawSavedModel,
-      );
-      final savedOfflineSim = prefs.getBool(offlineSimulationPrefKey) ?? false;
-      final savedRemoteUrl = prefs.getString(remoteJsonUrlPrefKey);
-      final savedLaravelUrl = prefs.getString(laravelBaseUrlPrefKey);
-
-      final config = ref.read(apiConfigProvider);
-      config.updateGeminiModel(normalizedGeminiModel);
-      if (rawSavedModel != null &&
-          rawSavedModel.trim() != normalizedGeminiModel) {
-        await prefs.setString(geminiModelPrefKey, normalizedGeminiModel);
-      }
-      if (savedRemoteUrl != null && savedRemoteUrl.trim().isNotEmpty) {
-        config.updateRemoteJsonUrl(savedRemoteUrl);
-      }
-      if (savedLaravelUrl != null && savedLaravelUrl.trim().isNotEmpty) {
-        config.updateLaravelBaseUrl(savedLaravelUrl);
-      }
 
       if (!ref.mounted) return;
 
-      final activeSet = pantryIds.toSet();
-      final bookmarkSet = bookmarks.toSet();
+      final currentLabels = state.detectedLabels;
+      final queryResult = _computeQuery(
+        detectedLabels: currentLabels,
+        searchQuery: state.searchQuery,
+        category: state.selectedCategory,
+        readyToCookOnly: state.readyToCookOnly,
+      );
 
       state = state.copyWith(
         isLoading: false,
         clearError: true,
-        masterIngredients: ingredients,
         recipes: recipes,
-        activeIngredientIds: activeSet,
-        bookmarkedIds: bookmarkSet,
-        geminiApiKey: savedGeminiKey,
-        geminiModel: config.geminiModel,
-        useOfflineSimulation: savedOfflineSim,
-        useLiveLaravelAi: !savedOfflineSim,
-        remoteJsonUrl: config.remoteJsonUrl,
-        laravelBaseUrl: config.laravelBaseUrl,
-        matchedRecipes: _computeMatches(
-          recipes: recipes,
-          masterIngredients: ingredients,
-          activeIds: activeSet,
-          toolFilter: state.selectedToolFilter,
-          searchQuery: state.searchQuery,
-        ),
+        matchedRecipes: queryResult.matches,
+        totalMatchedCount: queryResult.totalMatchedCount,
+        availableCategories: matcher.categories,
+        bookmarkedIds: Set<String>.unmodifiable(bookmarks.toSet()),
       );
     } catch (e) {
       if (!ref.mounted) return;
       state = state.copyWith(
         isLoading: false,
-        errorMessage: 'Gagal memuat data kulkas & resep: $e',
+        errorMessage: 'Gagal memuat resep: $e',
       );
     }
   }
 
-  List<RecipeMatchResult> _computeMatches({
-    required List<Recipe> recipes,
-    required List<Ingredient> masterIngredients,
-    required Set<String> activeIds,
-    required String toolFilter,
-    required String searchQuery,
-  }) {
-    final engine = ref.read(recipeMatchingEngineProvider);
-    return engine.matchAndRank(
-      recipes: recipes,
-      masterIngredients: masterIngredients,
-      userPantryIds: activeIds,
-      toolType: toolFilter,
-      searchQuery: searchQuery,
-    );
-  }
+  /// Updates live TFLite detections and recalculates ranked recipe matches
+  /// only when the set of detected ingredient labels actually changes.
+  void updateLiveDetections(List<DetectedClass> detections) {
+    final nextLabels = detections
+        .map((d) => RecipeMatcher.normalizeLabel(d.label))
+        .where((l) => l.isNotEmpty)
+        .toSet();
+    final labelsChanged = !setEquals(state.detectedLabels, nextLabels);
 
-  void _updatePantry(Set<String> nextActiveIds) {
-    state = state.copyWith(
-      activeIngredientIds: Set<String>.unmodifiable(nextActiveIds),
-      matchedRecipes: _computeMatches(
-        recipes: state.recipes,
-        masterIngredients: state.masterIngredients,
-        activeIds: nextActiveIds,
-        toolFilter: state.selectedToolFilter,
-        searchQuery: state.searchQuery,
-      ),
-    );
-    ref
-        .read(pantryRepositoryProvider)
-        .saveUserPantryIds(nextActiveIds.toList(growable: false));
-  }
-
-  void toggleIngredient(String id) {
-    final next = Set<String>.from(state.activeIngredientIds);
-    if (!next.remove(id)) {
-      next.add(id);
+    if (!labelsChanged &&
+        listEquals(state.liveDetections, detections) &&
+        state.matchedRecipes.isNotEmpty) {
+      return;
     }
-    _updatePantry(next);
-  }
 
-  void addDetectedIngredients(List<String> ids) {
-    if (ids.isEmpty) return;
-    final next = Set<String>.from(state.activeIngredientIds)..addAll(ids);
-    _updatePantry(next);
-  }
+    final shouldRecompute =
+        labelsChanged ||
+        (state.matchedRecipes.isEmpty &&
+            state.recipes.isNotEmpty &&
+            !state.hasActiveFilters);
 
-  void removeUsedIngredients(List<String> ids) {
-    if (ids.isEmpty) return;
-    final next = Set<String>.from(state.activeIngredientIds)..removeAll(ids);
-    _updatePantry(next);
-  }
+    final queryResult = shouldRecompute
+        ? _computeQuery(
+            detectedLabels: nextLabels,
+            searchQuery: state.searchQuery,
+            category: state.selectedCategory,
+            readyToCookOnly: state.readyToCookOnly,
+          )
+        : null;
 
-  void resetPantry() {
-    if (state.activeIngredientIds.isEmpty) return;
-    _updatePantry(<String>{});
-  }
-
-  void setToolFilter(String tool) {
-    if (state.selectedToolFilter == tool) return;
     state = state.copyWith(
-      selectedToolFilter: tool,
-      matchedRecipes: _computeMatches(
-        recipes: state.recipes,
-        masterIngredients: state.masterIngredients,
-        activeIds: state.activeIngredientIds,
-        toolFilter: tool,
-        searchQuery: state.searchQuery,
-      ),
+      liveDetections: List<DetectedClass>.unmodifiable(detections),
+      matchedRecipes: queryResult?.matches,
+      totalMatchedCount: queryResult?.totalMatchedCount,
     );
   }
 
+  /// Filters live recommendations by search text (recipe name or ingredient).
   void setSearchQuery(String query) {
     if (state.searchQuery == query) return;
+    final queryResult = _computeQuery(
+      detectedLabels: state.detectedLabels,
+      searchQuery: query,
+      category: state.selectedCategory,
+      readyToCookOnly: state.readyToCookOnly,
+    );
     state = state.copyWith(
       searchQuery: query,
-      matchedRecipes: _computeMatches(
-        recipes: state.recipes,
-        masterIngredients: state.masterIngredients,
-        activeIds: state.activeIngredientIds,
-        toolFilter: state.selectedToolFilter,
-        searchQuery: query,
-      ),
+      matchedRecipes: queryResult.matches,
+      totalMatchedCount: queryResult.totalMatchedCount,
     );
   }
 
+  /// Filters live recommendations by dataset category (`ayam`, `telur`, etc.).
+  void setCategoryFilter(String? category) {
+    final normalized = (category == null ||
+            category.trim().isEmpty ||
+            category.trim().toLowerCase() == 'semua')
+        ? null
+        : category.trim().toLowerCase();
+    if (state.selectedCategory == normalized) return;
+
+    final queryResult = _computeQuery(
+      detectedLabels: state.detectedLabels,
+      searchQuery: state.searchQuery,
+      category: normalized,
+      readyToCookOnly: state.readyToCookOnly,
+    );
+    state = state.copyWith(
+      selectedCategory: normalized,
+      clearCategory: normalized == null,
+      matchedRecipes: queryResult.matches,
+      totalMatchedCount: queryResult.totalMatchedCount,
+    );
+  }
+
+  /// Toggles filtering down to recipes where 100% of `matchedLabels` are ready.
+  void toggleReadyToCookOnly() {
+    final next = !state.readyToCookOnly;
+    final queryResult = _computeQuery(
+      detectedLabels: state.detectedLabels,
+      searchQuery: state.searchQuery,
+      category: state.selectedCategory,
+      readyToCookOnly: next,
+    );
+    state = state.copyWith(
+      readyToCookOnly: next,
+      matchedRecipes: queryResult.matches,
+      totalMatchedCount: queryResult.totalMatchedCount,
+    );
+  }
+
+  /// Resets search query, category chip, and ready-to-cook toggle.
+  void clearFilters() {
+    if (!state.hasActiveFilters) return;
+    final queryResult = _computeQuery(
+      detectedLabels: state.detectedLabels,
+      searchQuery: '',
+      category: null,
+      readyToCookOnly: false,
+    );
+    state = state.copyWith(
+      searchQuery: '',
+      clearCategory: true,
+      readyToCookOnly: false,
+      matchedRecipes: queryResult.matches,
+      totalMatchedCount: queryResult.totalMatchedCount,
+    );
+  }
+
+  /// Toggles a simulated ingredient chip during Mock Mode UI testing.
+  void toggleMockIngredient(String rawLabel) {
+    final normalized = RecipeMatcher.normalizeLabel(rawLabel);
+    if (normalized.isEmpty) return;
+
+    final next = List<DetectedClass>.from(state.liveDetections);
+    final existingIdx = next.indexWhere((d) => d.label == normalized);
+    if (existingIdx >= 0) {
+      next.removeAt(existingIdx);
+    } else {
+      next.add(DetectedClass(label: normalized, confidence: 0.92));
+    }
+
+    updateLiveDetections(next);
+  }
+
+  /// Clears all currently detected ingredients.
+  void clearDetections() {
+    if (state.liveDetections.isEmpty) return;
+    updateLiveDetections(const <DetectedClass>[]);
+  }
+
+  /// Toggles local bookmark persistence for [recipeId].
   void toggleBookmark(String recipeId) {
     final next = Set<String>.from(state.bookmarkedIds);
     if (!next.remove(recipeId)) {
@@ -282,85 +285,9 @@ class PantryNotifier extends Notifier<PantryState> {
     );
     ref.read(pantryRepositoryProvider).toggleBookmark(recipeId);
   }
-
-  Future<void> refreshCatalog() async {
-    state = state.copyWith(isLoading: true, clearError: true);
-    try {
-      final repo = ref.read(pantryRepositoryProvider);
-      final recipes = await repo.getRecipes(forceRefresh: true);
-      final ingredients = await repo.getMasterIngredients();
-      if (!ref.mounted) return;
-
-      state = state.copyWith(
-        isLoading: false,
-        clearError: true,
-        masterIngredients: ingredients,
-        recipes: recipes,
-        matchedRecipes: _computeMatches(
-          recipes: recipes,
-          masterIngredients: ingredients,
-          activeIds: state.activeIngredientIds,
-          toolFilter: state.selectedToolFilter,
-          searchQuery: state.searchQuery,
-        ),
-      );
-    } catch (e) {
-      if (!ref.mounted) return;
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: 'Gagal menyinkronkan katalog resep: $e',
-      );
-    }
-  }
-
-  Future<void> updateServerConfig({
-    String? remoteUrl,
-    String? baseUrl,
-    bool? useLiveAi,
-    String? geminiApiKey,
-    String? geminiModel,
-    bool? useOfflineSimulation,
-  }) async {
-    final config = ref.read(apiConfigProvider);
-    if (remoteUrl != null) {
-      config.updateRemoteJsonUrl(remoteUrl);
-    }
-    if (baseUrl != null) {
-      config.updateLaravelBaseUrl(baseUrl);
-    }
-    if (geminiModel != null) {
-      final trimmedModel = geminiModel.trim();
-      config.updateGeminiModel(
-        trimmedModel.isEmpty ? ApiConfig.defaultGeminiModel : trimmedModel,
-      );
-    }
-
-    final resolvedOffline =
-        useOfflineSimulation ??
-        (useLiveAi != null ? !useLiveAi : state.useOfflineSimulation);
-    final resolvedGeminiKey = geminiApiKey != null
-        ? geminiApiKey.replaceAll(RegExp(r'\s+'), '')
-        : state.geminiApiKey;
-
-    state = state.copyWith(
-      remoteJsonUrl: config.remoteJsonUrl,
-      laravelBaseUrl: config.laravelBaseUrl,
-      useLiveLaravelAi: !resolvedOffline,
-      useOfflineSimulation: resolvedOffline,
-      geminiApiKey: resolvedGeminiKey,
-      geminiModel: config.geminiModel,
-    );
-
-    final prefs = await ref.read(sharedPreferencesProvider);
-    await prefs.setString(geminiApiKeyPrefKey, resolvedGeminiKey);
-    await prefs.setString(geminiModelPrefKey, config.geminiModel);
-    await prefs.setBool(offlineSimulationPrefKey, resolvedOffline);
-    await prefs.setString(remoteJsonUrlPrefKey, config.remoteJsonUrl);
-    await prefs.setString(laravelBaseUrlPrefKey, config.laravelBaseUrl);
-  }
 }
 
-/// Global Riverpod provider for PantryKos reactive pantry, filter & recipe state.
+/// Global Riverpod provider for PantryKos live scan & recipe matching state.
 final pantryProvider = NotifierProvider<PantryNotifier, PantryState>(
   PantryNotifier.new,
 );

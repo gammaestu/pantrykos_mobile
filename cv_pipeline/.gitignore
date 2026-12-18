@@ -1,0 +1,8 @@
+# Abaikan folder dataset dan hasil training agar repository tetap ringan
+datasets/
+runs/
+__pycache__/
+*.py[cod]
+*.pt
+.venv/
+venv/

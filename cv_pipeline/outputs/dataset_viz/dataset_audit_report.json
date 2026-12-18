@@ -1,0 +1,84 @@
+{
+  "per_dataset_totals": {
+    "sayuran_yolo": 473,
+    "sayuran_tambahan_kaggle": 537,
+    "bumbu_spices": 3008,
+    "custom_local_photos": 369
+  },
+  "audit_stats": {
+    "max_box_area_threshold": 0.92,
+    "total_boxes_raw": 5564,
+    "total_boxes_dropped_full_frame": 635,
+    "total_boxes_dropped_degenerate": 0,
+    "auto_bbox_methods": {
+      "failed": 493,
+      "grabcut": 1323,
+      "canny_morph": 2098
+    },
+    "filtered_per_class": {
+      "kubis": 23,
+      "pare": 48,
+      "terong": 6,
+      "timun": 11,
+      "paprika": 5,
+      "kembang_kol": 24,
+      "wortel": 5,
+      "labu": 4,
+      "tomat": 2,
+      "labu_air": 6,
+      "bayam": 26,
+      "cabai": 26,
+      "jagung": 21,
+      "kacang_polong": 26,
+      "bawang_bombai": 5,
+      "bawang_merah": 16,
+      "bawang_putih": 12,
+      "cengkeh": 46,
+      "daun_jeruk": 4,
+      "daun_salam": 6,
+      "jahe": 20,
+      "kapulaga": 32,
+      "kayu_manis": 19,
+      "kemiri": 46,
+      "kencur": 33,
+      "ketumbar": 48,
+      "kunyit": 12,
+      "lada": 48,
+      "lengkuas": 27,
+      "serai": 19,
+      "mie_instan": 1,
+      "saus_sambal": 1,
+      "telur": 7
+    },
+    "rescued_per_class": {},
+    "records_before_audit": 4387,
+    "records_after_audit": 3859
+  },
+  "split_summary_counts": {
+    "train": {
+      "positive_images": 6166,
+      "background_images": 881,
+      "total_images": 7047,
+      "total_instances": 7846
+    },
+    "val": {
+      "positive_images": 707,
+      "background_images": 101,
+      "total_images": 808,
+      "total_instances": 923
+    },
+    "test": {
+      "positive_images": 379,
+      "background_images": 0,
+      "total_images": 379,
+      "total_instances": 505
+    }
+  },
+  "target_train_instances_before_lowlight": 105,
+  "low_light_copies_per_train_image": 1,
+  "bg_ratio_target": 0.125,
+  "low_source_warnings": [
+    "kornet_kaleng (7 citra train)",
+    "sosis (11 citra train)"
+  ]
+}

@@ -1,0 +1,152 @@
+name: Flutter CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - 'assets/**'
+      - 'android/**'
+      - 'ios/**'
+      - 'web/**'
+      - 'linux/**'
+      - 'macos/**'
+      - 'windows/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'analysis_options.yaml'
+      - '.github/workflows/flutter-ci.yml'
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - 'assets/**'
+      - 'android/**'
+      - 'ios/**'
+      - 'web/**'
+      - 'linux/**'
+      - 'macos/**'
+      - 'windows/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'analysis_options.yaml'
+      - '.github/workflows/flutter-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: flutter-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flutter_ci:
+    name: Analyze, Test & Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      # pubspec.yaml menargetkan Dart SDK ^3.14.0 (dibundel pada Flutter 3.50.x stable)
+      - name: Setup Flutter & cache pub
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.x'
+          cache: true
+          pub-cache: true
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      # Hindari rate-limit HTTP 429 dari repo.maven.apache.org pada runner GitHub Actions
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+
+          def rewriteMavenCentral = { RepositoryHandler repos ->
+              repos.withType(MavenArtifactRepository).configureEach { repo ->
+                  if (repo.url.toString().startsWith("https://repo.maven.apache.org/maven2")) {
+                      repo.setUrl(mirrorUrl)
+                  }
+              }
+          }
+
+          def prependMirror = { RepositoryHandler repos ->
+              rewriteMavenCentral(repos)
+              def hasMirror = repos.any {
+                  it instanceof MavenArtifactRepository && it.url.toString().startsWith(mirrorUrl)
+              }
+              if (!hasMirror) {
+                  def mirror = repos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = uri(mirrorUrl)
+                  }
+                  repos.remove(mirror)
+                  repos.add(0, mirror)
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              def pmRepos = settings.pluginManagement.repositories
+              def pmWasEmpty = pmRepos.isEmpty()
+              prependMirror(pmRepos)
+              if (pmWasEmpty) {
+                  pmRepos.gradlePluginPortal()
+              }
+              if (!settings.dependencyResolutionManagement.repositories.isEmpty()) {
+                  prependMirror(settings.dependencyResolutionManagement.repositories)
+              }
+          }
+
+          gradle.allprojects { proj ->
+              if (!proj.buildscript.repositories.isEmpty()) {
+                  prependMirror(proj.buildscript.repositories)
+              }
+              rewriteMavenCentral(proj.repositories)
+          }
+          EOF
+
+      - name: Verify Flutter version
+        run: flutter --version
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run unit & widget tests
+        run: flutter test
+
+      - name: Build debug APK
+        run: |
+          for attempt in 1 2 3; do
+            if flutter build apk --debug; then
+              exit 0
+            fi
+            echo "::warning::flutter build apk --debug gagal (percobaan ${attempt}/3), mencoba ulang dalam 15 detik..."
+            sleep 15
+          done
+          exit 1
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pantrykos-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
