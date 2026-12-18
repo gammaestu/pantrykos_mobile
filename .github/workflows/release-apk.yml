@@ -51,6 +51,49 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      # Hindari rate-limit HTTP 429 dari repo.maven.apache.org pada runner GitHub Actions
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+
+          def rewriteMavenCentral = { RepositoryHandler repos ->
+              repos.withType(MavenArtifactRepository).configureEach { repo ->
+                  if (repo.url.toString().startsWith("https://repo.maven.apache.org/maven2")) {
+                      repo.setUrl(mirrorUrl)
+                  }
+              }
+          }
+
+          def prependMirror = { RepositoryHandler repos ->
+              rewriteMavenCentral(repos)
+              def hasMirror = repos.any {
+                  it instanceof MavenArtifactRepository && it.url.toString().startsWith(mirrorUrl)
+              }
+              if (!hasMirror) {
+                  def mirror = repos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = uri(mirrorUrl)
+                  }
+                  repos.remove(mirror)
+                  repos.add(0, mirror)
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              prependMirror(settings.pluginManagement.repositories)
+              if (!settings.dependencyResolutionManagement.repositories.isEmpty()) {
+                  prependMirror(settings.dependencyResolutionManagement.repositories)
+              }
+          }
+
+          gradle.allprojects { proj ->
+              prependMirror(proj.buildscript.repositories)
+              rewriteMavenCentral(proj.repositories)
+          }
+          EOF
+
       - name: Install Flutter dependencies
         run: flutter pub get
 
@@ -100,8 +143,20 @@ jobs:
 
           OUT_DIR="build/app/outputs/flutter-apk"
 
+          run_apk_build() {
+            local mode="$1"
+            for attempt in 1 2 3; do
+              if flutter build apk "--${mode}"; then
+                return 0
+              fi
+              echo "::warning::flutter build apk --${mode} gagal (percobaan ${attempt}/3), mencoba ulang dalam 15 detik..."
+              sleep 15
+            done
+            return 1
+          }
+
           if [ "${{ steps.signing.outputs.configured }}" = "true" ]; then
-            flutter build apk --release
+            run_apk_build release
             APK_NAME="pantrykos-${VERSION_LABEL}-release.apk"
             cp "${OUT_DIR}/app-release.apk" "${OUT_DIR}/${APK_NAME}"
 
@@ -120,12 +175,12 @@ jobs:
             fi
           else
             # Build sementara ketika signing keystore belum dikonfigurasi
-            if flutter build apk --release; then
+            if run_apk_build release; then
               APK_NAME="pantrykos-${VERSION_LABEL}-unsigned-debugkey.apk"
               cp "${OUT_DIR}/app-release.apk" "${OUT_DIR}/${APK_NAME}"
             else
               echo "::warning::flutter build apk --release gagal tanpa signing config, fallback ke debug APK."
-              flutter build apk --debug
+              run_apk_build debug
               APK_NAME="pantrykos-${VERSION_LABEL}-debug.apk"
               cp "${OUT_DIR}/app-debug.apk" "${OUT_DIR}/${APK_NAME}"
             fi
